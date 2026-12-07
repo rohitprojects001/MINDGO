@@ -24,7 +24,9 @@ MINDGO combines a responsive workspace with a Python API, private user accounts,
 - **Semantic mode (optional):** Sentence Transformers `all-MiniLM-L6-v2` creates text embeddings and ranks document chunks by vector similarity. Install `requirements-advanced.txt` to enable it. The model is downloaded the first time semantic retrieval runs.
 - **TF-IDF fallback:** If Sentence Transformers is not installed or cannot load, scikit-learn TF-IDF ranks relevant passages.
 - **Keyword fallback:** A dependency-light fallback is used if the retrieval libraries are unavailable.
-- **Generation:** If Ollama is running locally with `llama3.2`, retrieved passages are sent as context to the local LLM. Without Ollama, the assistant returns matching source passages rather than pretending to generate an LLM answer.
+- **Generation:** With Ollama running locally and `llama3.2` installed, MindGo answers general questions and grounds personal-file answers in retrieved passages. Without Ollama, it returns matching passages and clearly reports that generation is unavailable.
+
+On Apple Silicon, install and start Ollama with `brew install ollama` and `brew services start ollama`, then download the model with `ollama pull llama3.2`. The local backend uses `http://localhost:11434` by default. Hosted deployments need a separately hosted, reachable Ollama-compatible endpoint configured with `OLLAMA_URL`; a developer's localhost is not reachable by Render.
 
 Workflow recipes are stored as configurations; they do not yet execute external automations. For public use, configure email confirmation and a production SMTP provider in Supabase before sharing the app URL.
 
@@ -39,6 +41,10 @@ python -m uvicorn backend.main:app --reload
 ```
 
 Open **http://127.0.0.1:8000**. Keep the terminal running while using the app. Without Supabase environment variables, local development uses the existing local SQLite workspace.
+
+To test account sign-up locally, create an ignored `.env.local` or `.env` file in the project root with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (or legacy `SUPABASE_ANON_KEY`) set to your Supabase project URL and public key. The backend loads either file at startup; restart the server after changing it. Add your local app URL (for example, `http://127.0.0.1:8000/**`) to Supabase Auth's allowed redirect URLs. Local user data remains in SQLite; a hosted Postgres database is only required for deployment.
+
+For hosted Postgres, copy the session-pooler example from `.env.example` into the ignored local env file and replace the password locally. This backend uses `psycopg`, not Prisma: use the session pooler (port 5432), omit Prisma's `pgbouncer=true` parameter, and do not set `DIRECT_URL`. In Render, set the same `DATABASE_URL` in the service's environment dashboard.
 
 ### Windows
 

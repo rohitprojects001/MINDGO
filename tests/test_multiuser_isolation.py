@@ -90,11 +90,25 @@ class MultiUserIsolationTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_public_configuration_keeps_database_credentials_private(self):
-        response = self.client.get("/api/config")
+        with patch.object(main, "AUTH_ENABLED", False), \
+             patch.object(main, "SUPABASE_URL", ""), \
+             patch.object(main, "SUPABASE_ANON_KEY", ""), \
+             patch.object(main, "DATABASE_URL", ""):
+            response = self.client.get("/api/config")
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.json()["auth_enabled"])
+        self.assertEqual(response.json()["storage_mode"], "sqlite")
+        self.assertFalse(response.json()["database_configured"])
         self.assertNotIn("database_url", response.json())
         self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+
+    def test_workspace_config_reports_postgres_without_exposing_connection_string(self):
+        with patch.object(main, "DATABASE_URL", "postgresql://private-connection"):
+            response = self.client.get("/api/config")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["storage_mode"], "postgres")
+        self.assertTrue(response.json()["database_configured"])
+        self.assertNotIn("database_url", response.json())
 
     def test_accounts_only_list_their_own_projects(self):
         created = self.client.post("/api/projects", json={"name": "Private project"})
@@ -120,6 +134,39 @@ class MultiUserIsolationTests(unittest.TestCase):
 
         self.user_id = "account-two"
         self.assertEqual(self.client.get("/api/documents").json(), [])
+
+    def test_assistant_can_find_a_document_by_filename(self):
+        with main.db() as conn:
+            conn.execute(
+                "INSERT INTO documents(owner_id,filename,content,created_at) VALUES(?,?,?,?)",
+                (self.user_id, "DE.pdf", "The contents are about an unrelated lecture.", "today"),
+            )
+
+        with patch.dict("sys.modules", {"sentence_transformers": None}):
+            matches = main.retrieve("I want the DE file PDF", self.user_id)
+
+        self.assertTrue(matches)
+        self.assertEqual(matches[0]["filename"], "DE.pdf")
+
+    def test_assistant_can_answer_general_questions_without_document_matches(self):
+        answer = "An electric motor converts electrical energy into mechanical motion."
+        with patch.object(main, "retrieve", return_value=[]), \
+             patch.object(main, "ask_ollama", return_value=(answer, None)) as model:
+            response = self.client.post("/api/assistant", json={"message": "What does an electric motor do?"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["answer"], answer)
+        prompt = model.call_args.args[0]
+        self.assertIn("Answer general knowledge questions", prompt)
+
+    def test_assistant_reports_when_generation_is_unavailable(self):
+        with patch.object(main, "retrieve", return_value=[]), \
+             patch.object(main, "ask_ollama", return_value=(None, "Ollama is unavailable.")):
+            response = self.client.post("/api/assistant", json={"message": "What is an electric motor?"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Ollama is unavailable.", response.json()["answer"])
+        self.assertIn("AI unavailable", response.json()["mode"])
 
 
 if __name__ == "__main__":

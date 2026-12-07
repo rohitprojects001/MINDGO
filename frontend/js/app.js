@@ -71,24 +71,37 @@ function renderAuthMode() {
 }
 function applyDeploymentConfig(config) {
   if (!config.auth_enabled) return;
-  $("#workspace-mode").textContent = "Private cloud workspace";
-  $("#storage-title").textContent = "Cloud storage";
-  $("#storage-status").textContent = "Connected";
-  $("#storage-note").textContent = "Saved to your private account.";
-  $("#system-location").textContent = "CLOUD";
-  $("#system-note").textContent = "Workspace data is isolated by account.";
-  $("#upload-storage-note").textContent = "Supported files up to 10 MB · Private account storage";
+  const cloudStorage = config.storage_mode === "postgres";
+  $("#workspace-mode").textContent = cloudStorage
+    ? "Private cloud workspace"
+    : "Private account · local database";
+  $("#storage-title").textContent = cloudStorage ? "Cloud storage" : "Local storage";
+  $("#storage-status").textContent = cloudStorage ? "Connected" : "Local only";
+  $("#storage-note").textContent = cloudStorage
+    ? "Saved to your private account."
+    : "Sign-in is online; workspace data is stored on this server.";
+  $("#system-location").textContent = cloudStorage ? "CLOUD" : "LOCAL";
+  $("#system-note").textContent = cloudStorage
+    ? "Workspace data is isolated by account in Postgres."
+    : "Supabase handles sign-in; workspace data is stored in local SQLite.";
+  $("#upload-storage-note").textContent = cloudStorage
+    ? "Supported files up to 10 MB · Private account storage"
+    : "Supported files up to 10 MB · Stored on this server";
   $("#settings-ai-description").textContent = config.ollama_enabled
-    ? "The hosted assistant uses retrieval and the configured Ollama endpoint."
-    : "The hosted assistant answers from your private documents using retrieval.";
+    ? "The assistant uses document retrieval and the configured Ollama endpoint."
+    : "The assistant answers from your indexed documents using retrieval.";
   $("#settings-ai-provider").textContent = config.ollama_enabled
     ? "Provider: Configured Ollama endpoint"
-    : "Provider: Private document retrieval";
+    : "Provider: Document retrieval";
   $("#settings-retrieval-engine").textContent = "Engine: TF-IDF with keyword fallback";
-  $("#settings-privacy-description").textContent = "Workspace records are stored in Supabase Postgres and scoped to your account.";
-  $("#settings-privacy-mode").textContent = "Mode: Private cloud account";
+  $("#settings-privacy-description").textContent = cloudStorage
+    ? "Workspace records are stored in Supabase Postgres and scoped to your account."
+    : "Workspace records are stored in local SQLite and scoped to your Supabase account.";
+  $("#settings-privacy-mode").textContent = cloudStorage
+    ? "Mode: Private cloud account"
+    : "Mode: Private account with local storage";
   if (!config.ollama_enabled) {
-    $("#llm-status").textContent = "Not configured on hosted server";
+    $("#llm-status").textContent = "Not configured";
   }
 }
 async function loadSupabaseSdk() {
@@ -314,7 +327,7 @@ $("#chat-form").addEventListener("submit", async e => {
     wait.remove(); addMessage("assistant", result.answer);
     $("#source-list").innerHTML = result.sources.length ? result.sources.map(s => `
       <div class="source-item"><b>${escapeHTML(s.filename)}</b><small>Retrieval relevance · ${s.score}</small></div>`).join("") :
-      '<div class="source-empty">No matching documents found.</div>';
+      '<div class="source-empty">No uploaded documents matched this question.</div>';
     $("#llm-status").textContent = result.mode;
   } catch (err) { wait.remove(); addMessage("assistant", `I couldn't complete that request: ${err.message}`); }
 });

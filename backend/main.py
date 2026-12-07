@@ -10,17 +10,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pathlib import Path
+from dotenv import load_dotenv
 import httpx
 import io, os, sqlite3, re, json, urllib.request, urllib.error
 from datetime import datetime
 from typing import Optional
 
 BASE = Path(__file__).resolve().parent.parent
+load_dotenv(BASE / ".env.local")
+load_dotenv(BASE / ".env")
 DB_PATH = BASE / "data" / "workspace.db"
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+SUPABASE_ANON_KEY = (
+    os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
+    or os.getenv("SUPABASE_ANON_KEY", "").strip()
+)
 AUTH_ENABLED = bool(SUPABASE_URL and SUPABASE_ANON_KEY)
 IS_PRODUCTION = os.getenv("ENVIRONMENT", "").lower() == "production"
 OLLAMA_URL = os.getenv(
@@ -318,7 +324,7 @@ def retrieve(query: str, user_id: str, limit: int = 4):
         if _embedding_model is None:
             _embedding_model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
         vectors = _embedding_model.encode(
-            [query] + [item["text"] for item in candidates],
+            [query] + [f"{item['filename']} {item['text']}" for item in candidates],
             normalize_embeddings=True,
             show_progress_bar=False,
         )
@@ -332,7 +338,7 @@ def retrieve(query: str, user_id: str, limit: int = 4):
             from sklearn.feature_extraction.text import TfidfVectorizer
             from sklearn.metrics.pairwise import cosine_similarity
             matrix = TfidfVectorizer(stop_words="english").fit_transform(
-                [query] + [item["text"] for item in candidates]
+                [query] + [f"{item['filename']} {item['text']}" for item in candidates]
             )
             scores = cosine_similarity(matrix[0:1], matrix[1:]).flatten()
             ranked = sorted(zip(scores, candidates), key=lambda pair: pair[0], reverse=True)
@@ -342,17 +348,17 @@ def retrieve(query: str, user_id: str, limit: int = 4):
             terms = set(re.findall(r"\w+", query.lower()))
             ranked = []
             for item in candidates:
-                words = set(re.findall(r"\w+", item["text"].lower()))
+                words = set(re.findall(r"\w+", f"{item['filename']} {item['text']}".lower()))
                 score = len(terms & words) / max(len(terms), 1)
                 ranked.append((score, item))
             ranked.sort(key=lambda pair: pair[0], reverse=True)
             return [{"score": round(score, 3), "retrieval": "keyword", **item}
                     for score, item in ranked[:limit] if score > 0]
 
-def ask_ollama(prompt: str) -> Optional[str]:
+def ask_ollama(prompt: str) -> tuple[Optional[str], Optional[str]]:
     """Try a free local Ollama model. No cloud API key is needed."""
     if not OLLAMA_URL:
-        return None
+        return None, "AI generation is not configured on this server."
     payload = json.dumps({
         "model": "llama3.2",
         "prompt": prompt,
@@ -365,9 +371,20 @@ def ask_ollama(prompt: str) -> Optional[str]:
     )
     try:
         with urllib.request.urlopen(request, timeout=35) as response:
-            return json.loads(response.read().decode()).get("response", "").strip()
-    except Exception:
-        return None
+            result = json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        return None, f"Ollama returned HTTP {error.code}."
+    except urllib.error.URLError:
+        return None, "Could not reach Ollama. Check that the local Ollama service is running."
+    except TimeoutError:
+        return None, "Ollama took too long to respond."
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None, "Ollama returned an invalid response."
+
+    answer = result.get("response", "").strip() if isinstance(result, dict) else ""
+    if not answer:
+        return None, "Ollama returned an empty answer."
+    return answer, None
 
 def current_user(request: Request) -> str:
     if not AUTH_ENABLED:
@@ -409,6 +426,8 @@ def public_config():
         "auth_enabled": AUTH_ENABLED,
         "supabase_url": SUPABASE_URL if AUTH_ENABLED else "",
         "supabase_anon_key": SUPABASE_ANON_KEY if AUTH_ENABLED else "",
+        "database_configured": bool(DATABASE_URL),
+        "storage_mode": "postgres" if DATABASE_URL else "sqlite",
         "ollama_enabled": bool(OLLAMA_URL),
     }
 
@@ -538,30 +557,36 @@ def create_workflow(item: WorkflowIn, user_id: str = Depends(current_user)):
 
 @app.post("/api/assistant")
 def assistant(chat: ChatIn, user_id: str = Depends(current_user)):
-    """RAG: retrieve relevant uploaded knowledge, then optionally ask local Ollama."""
+    """Answer general questions and ground personal-document answers in retrieved context."""
     matches = retrieve(chat.message, user_id)
     context = "\n\n".join(
         f"[Source: {m['filename']} | relevance: {m['score']}]\n{m['text']}"
         for m in matches
     )
     prompt = (
-        "You are MindGo, a careful personal knowledge assistant. "
-        "Answer using the supplied context when relevant. If context is insufficient, "
-        "say so clearly. Do not invent document facts.\n\n"
+        "You are MindGo, a helpful and careful AI assistant. "
+        "Answer general knowledge questions from your general knowledge, even when no "
+        "uploaded-document context is available. For questions about the user's own files, "
+        "use only relevant supplied context, cite the source filename, and never invent "
+        "document facts. If a requested file is not represented in the context, say you "
+        "cannot find it in the Knowledge Vault and ask the user to upload it. Never claim "
+        "to access the user's computer or files that were not uploaded.\n\n"
         f"CONTEXT:\n{context or 'No relevant uploaded documents were found.'}\n\n"
-        f"USER QUESTION: {chat.message}\n\nAnswer clearly and mention source filenames."
+        f"USER QUESTION: {chat.message}\n\nAnswer clearly and concisely."
     )
-    answer = ask_ollama(prompt)
-    mode = "Local Ollama LLM + RAG" if answer else "Local retrieval mode"
+    answer, model_error = ask_ollama(prompt)
+    mode = "Ollama + document retrieval" if answer else "Document retrieval only"
     if not answer:
+        warning = f"{model_error}\n\n" if model_error else ""
         if matches:
-            answer = ("I found these relevant passages in your Knowledge Vault:\n\n" +
+            answer = (warning + "I found these relevant passages in your Knowledge Vault:\n\n" +
                       "\n\n".join(f"**{m['filename']}** (match {m['score']}): {m['text'][:550]}" for m in matches) +
-                      "\n\nFor a conversational AI answer, install Ollama and run `ollama run llama3.2`.")
+                      "\n\nThe passages above are shown without a generated summary.")
         else:
-            answer = ("I couldn't find relevant information in your uploaded documents yet. "
-                      "Upload a TXT, PDF or DOCX file, then ask me again. "
-                      "For local LLM answers, install Ollama and run `ollama run llama3.2`.")
+            answer = (warning + "I couldn't find a matching document in your Knowledge Vault. "
+                      "Upload a TXT, PDF or DOCX file if you want me to search your files.")
+        if model_error:
+            mode = "Document retrieval only · AI unavailable"
     with db() as conn:
         conn.execute(
             "INSERT INTO chats(owner_id,role,message,created_at) VALUES(?,?,?,?)",
