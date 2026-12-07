@@ -50,6 +50,7 @@ async function loadOverview() {
     $("#stat-projects").textContent = data.projects;
     $("#stat-tasks").textContent = data.tasks - data.completed;
     $("#stat-rate").textContent = `${data.completion_rate}%`;
+    renderOverviewCharts(data);
     $("#dashboard-tasks").innerHTML = data.recent_tasks.length ? data.recent_tasks.map(task => `
       <div class="mini-task ${task.status === "Completed" ? "done" : ""}">
         <button class="mini-check" data-complete="${task.id}" title="Mark completed">${task.status === "Completed" ? "✓" : ""}</button>
@@ -64,6 +65,41 @@ async function loadOverview() {
     $("#api-status").textContent = "API unavailable — start the backend";
     toast(err.message, true);
   }
+}
+function renderOverviewCharts(data) {
+  const values = [
+    {key:"documents", value:data.documents},
+    {key:"projects", value:data.projects},
+    {key:"open", value:data.tasks - data.completed},
+    {key:"completed", value:data.completed}
+  ];
+  const maximum = Math.max(...values.map(item => item.value), 1);
+  const chartHeight = 126;
+  const chartBottom = 184;
+
+  values.forEach(({key, value}) => {
+    const height = value / maximum * chartHeight;
+    const bar = $(`#activity-bar-${key}`);
+    bar.setAttribute("y", chartBottom - height);
+    bar.setAttribute("height", height);
+    $(`#activity-value-${key}`).textContent = value;
+    $(`#activity-value-${key}`).setAttribute("y", Math.max(45, chartBottom - height - 10));
+  });
+  [0, 1, 2, 3].forEach(index => {
+    const fraction = index / 3;
+    const y = chartBottom - fraction * chartHeight;
+    const value = Math.round(maximum * fraction);
+    $(`[data-chart-grid="${index}"]`).setAttribute("y1", y);
+    $(`[data-chart-grid="${index}"]`).setAttribute("y2", y);
+    $(`[data-chart-tick="${index}"]`).textContent = value;
+    $(`[data-chart-tick="${index}"]`).setAttribute("y", y + 4);
+  });
+
+  const completionRate = Math.max(0, Math.min(100, data.completion_rate));
+  $("#dashboard-donut").style.strokeDashoffset = 100 - completionRate;
+  $("#dashboard-donut-value").textContent = `${completionRate}%`;
+  $("#dashboard-done").textContent = data.completed;
+  $("#dashboard-open").textContent = data.tasks - data.completed;
 }
 async function loadDocuments() {
   const docs = await api("/documents");

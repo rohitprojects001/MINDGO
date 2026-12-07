@@ -6,7 +6,7 @@
   <title>MINDGO — Personal AI Operating System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=20261208">
+  <link rel="stylesheet" href="/css/style.css?v=20261209">
 </head>
 <body>
 <div class="app-shell">
@@ -101,6 +101,64 @@
           </article>
         </div>
 
+        <div class="dashboard-charts">
+          <article class="panel activity-panel">
+            <div class="panel-title"><div><h3>Workspace analyzer</h3><small>Live inventory across your workspace</small></div><span class="chart-live"><i></i> LIVE DATA</span></div>
+            <div class="activity-chart-wrap">
+              <svg class="activity-chart" viewBox="0 0 520 230" role="img" aria-labelledby="activity-chart-title activity-chart-description">
+                <title id="activity-chart-title">Workspace inventory</title>
+                <desc id="activity-chart-description">A comparison of documents, projects, open tasks, and completed tasks.</desc>
+                <g class="chart-grid">
+                  <line data-chart-grid="0" x1="52" x2="500" y1="184" y2="184"></line>
+                  <line data-chart-grid="1" x1="52" x2="500" y1="142" y2="142"></line>
+                  <line data-chart-grid="2" x1="52" x2="500" y1="100" y2="100"></line>
+                  <line data-chart-grid="3" x1="52" x2="500" y1="58" y2="58"></line>
+                </g>
+                <g class="chart-axis-labels">
+                  <text data-chart-tick="0" x="42" y="188">0</text>
+                  <text data-chart-tick="1" x="42" y="146">0</text>
+                  <text data-chart-tick="2" x="42" y="104">0</text>
+                  <text data-chart-tick="3" x="42" y="62">0</text>
+                </g>
+                <g>
+                  <rect id="activity-bar-documents" class="activity-bar bar-violet" x="96" y="184" width="42" height="0" rx="7"></rect>
+                  <rect id="activity-bar-projects" class="activity-bar bar-blue" x="202" y="184" width="42" height="0" rx="7"></rect>
+                  <rect id="activity-bar-open" class="activity-bar bar-amber" x="308" y="184" width="42" height="0" rx="7"></rect>
+                  <rect id="activity-bar-completed" class="activity-bar bar-green" x="414" y="184" width="42" height="0" rx="7"></rect>
+                </g>
+                <g class="chart-values">
+                  <text id="activity-value-documents" x="117" y="169">0</text>
+                  <text id="activity-value-projects" x="223" y="169">0</text>
+                  <text id="activity-value-open" x="329" y="169">0</text>
+                  <text id="activity-value-completed" x="435" y="169">0</text>
+                </g>
+                <g class="chart-category-labels">
+                  <text x="117" y="211">Documents</text>
+                  <text x="223" y="211">Projects</text>
+                  <text x="329" y="211">Open</text>
+                  <text x="435" y="211">Done</text>
+                </g>
+              </svg>
+            </div>
+          </article>
+          <article class="panel completion-panel">
+            <div class="panel-title"><div><h3>Task completion</h3><small>Progress across all tracked tasks</small></div><span class="muted">ALL TIME</span></div>
+            <div class="donut-wrap">
+              <svg class="completion-donut" viewBox="0 0 150 150" role="img" aria-labelledby="completion-chart-title">
+                <title id="completion-chart-title">Task completion rate</title>
+                <circle class="donut-track" cx="75" cy="75" r="58" pathLength="100"></circle>
+                <circle id="dashboard-donut" class="donut-progress" cx="75" cy="75" r="58" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"></circle>
+                <text id="dashboard-donut-value" class="donut-value" x="75" y="73">0%</text>
+                <text class="donut-caption" x="75" y="94">COMPLETE</text>
+              </svg>
+            </div>
+            <div class="donut-legend">
+              <div><span><i class="legend-swatch done-swatch"></i>Completed</span><b id="dashboard-done">0</b></div>
+              <div><span><i class="legend-swatch open-swatch"></i>Open</span><b id="dashboard-open">0</b></div>
+            </div>
+          </article>
+        </div>
+
         <div class="lower-grid">
           <article class="panel">
             <div class="panel-title"><div><h3>Recent tasks</h3><small>Your latest workspace activity</small></div><button class="text-btn" data-go="tasks">View all ↗</button></div>
@@ -192,6 +250,6 @@
 </div>
 
 <div class="toast-region" id="toast-region"></div>
-<script src="/js/app.js?v=20261208"></script>
+<script src="/js/app.js?v=20261209"></script>
 </body>
 </html>
