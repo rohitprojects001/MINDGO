@@ -1,5 +1,5 @@
 // MINDGO frontend controller. All pages communicate with the Python API.
-const API = "/api";
+const API = window.MINDGO_API_BASE || "/api";
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 let currentFilter = "All";
@@ -7,6 +7,17 @@ let currentModalType = null;
 let authClient = null;
 let authSession = null;
 let authMode = "signin";
+let documentSearchTimeout = null;
+const openDocumentResources = new Map();
+
+window.addEventListener("pagehide", () => {
+  for (const [url, timer] of openDocumentResources) {
+    clearInterval(timer);
+    clearTimeout(timer);
+    URL.revokeObjectURL(url);
+  }
+  openDocumentResources.clear();
+});
 
 async function api(path, options = {}) {
   // One reusable fetch helper keeps API calls consistent.
@@ -35,6 +46,17 @@ function escapeHTML(value = "") {
   return String(value).replace(/[&<>"']/g, ch => ({
     "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
   }[ch]));
+}
+function formatFileSize(bytes) {
+  if (bytes == null || !Number.isFinite(Number(bytes))) return "Original size unavailable";
+  let size = Number(bytes);
+  const units = ["B", "KB", "MB", "GB"];
+  let unitIndex = 0;
+  while (size >= 1024 && unitIndex < units.length - 1) {
+    size /= 1024;
+    unitIndex++;
+  }
+  return `${unitIndex === 0 ? size : size.toFixed(size < 10 ? 1 : 0)} ${units[unitIndex]}`;
 }
 function showAuth(message = "", isError = false) {
   authSession = null;
@@ -85,13 +107,13 @@ function applyDeploymentConfig(config) {
     ? "Workspace data is isolated by account in Postgres."
     : "Supabase handles sign-in; workspace data is stored in local SQLite.";
   $("#upload-storage-note").textContent = cloudStorage
-    ? "Supported files up to 10 MB · Private account storage"
-    : "Supported files up to 10 MB · Stored on this server";
+    ? "Supported files up to 25 MB · Private account storage"
+    : "Supported files up to 25 MB · Stored on this server";
   $("#settings-ai-description").textContent = config.ollama_enabled
     ? "The assistant uses document retrieval and the configured Ollama endpoint."
     : "The assistant answers from your indexed documents using retrieval.";
   $("#settings-ai-provider").textContent = config.ollama_enabled
-    ? "Provider: Configured Ollama endpoint"
+    ? `Provider: Ollama · ${config.ollama_model || "configured model"}`
     : "Provider: Document retrieval";
   $("#settings-retrieval-engine").textContent = "Engine: TF-IDF with keyword fallback";
   $("#settings-privacy-description").textContent = cloudStorage
@@ -263,19 +285,102 @@ function renderOverviewCharts(data) {
   $("#dashboard-open").textContent = data.tasks - data.completed;
 }
 async function loadDocuments() {
-  const docs = await api("/documents");
-  $("#document-count").textContent = `${docs.length} documents indexed`;
+  const query = $("#document-search").value.trim();
+  const docs = await api(`/documents${query ? `?q=${encodeURIComponent(query)}` : ""}`);
+  $("#document-count").textContent = query
+    ? `${docs.length} matching document${docs.length === 1 ? "" : "s"}`
+    : `${docs.length} documents indexed`;
   $("#document-grid").innerHTML = docs.length ? docs.map(doc => `
-    <article class="doc-card"><div class="doc-icon">▤</div><b>${escapeHTML(doc.filename)}</b>
-    <small>${Number(doc.chars).toLocaleString()} characters · ${new Date(doc.created_at).toLocaleDateString()}</small>
-    <div class="doc-actions"><small>Knowledge asset #${doc.id}</small><button data-delete-doc="${doc.id}">Remove</button></div></article>`).join("") :
-    '<div class="empty-state">No documents yet. Upload your first file to get started.</div>';
+    <article class="doc-card"><div class="doc-icon">▤</div>
+    <button class="doc-title" data-open-doc="${doc.id}">${escapeHTML(doc.filename)}</button>
+    <small>${formatFileSize(doc.file_size)} · ${Number(doc.chars).toLocaleString()} characters · ${new Date(doc.created_at).toLocaleDateString()}</small>
+    <div class="doc-actions"><small>Knowledge asset #${doc.id}</small>
+    <div><button class="doc-open" data-open-doc="${doc.id}">Open</button><button class="doc-download" data-download-doc="${doc.id}" data-download-name="${escapeHTML(doc.filename)}">Download</button><button data-delete-doc="${doc.id}">Remove</button></div></div></article>`).join("") :
+    `<div class="empty-state">${query ? `No uploaded documents match “${escapeHTML(query)}”.` : "No documents yet. Upload your first file to get started."}</div>`;
+  $$("[data-open-doc]").forEach(button => button.addEventListener("click", () => openDocument(button.dataset.openDoc)));
+  $$("[data-download-doc]").forEach(button => button.addEventListener("click", () => downloadDocument(
+    button.dataset.downloadDoc,
+    button.dataset.downloadName,
+  )));
   $$("[data-delete-doc]").forEach(btn => btn.addEventListener("click", async () => {
     if (!confirm("Remove this document from your Knowledge Vault?")) return;
     await api(`/documents/${btn.dataset.deleteDoc}`, {method:"DELETE"});
     toast("Document removed"); loadDocuments(); loadOverview();
   }));
 }
+async function downloadDocument(docId, filename) {
+  try {
+    const headers = new Headers();
+    if (authSession?.access_token) headers.set("Authorization", `Bearer ${authSession.access_token}`);
+    const response = await fetch(`${API}/documents/${docId}/file?download=true`, {headers});
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || `Could not download document (${response.status}).`);
+    }
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const downloadName = response.headers.get("X-Original-File") === "false"
+      ? `${filename}.txt`
+      : filename;
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = downloadName;
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    const timer = setTimeout(() => {
+      openDocumentResources.delete(objectUrl);
+      URL.revokeObjectURL(objectUrl);
+    }, 60000);
+    openDocumentResources.set(objectUrl, timer);
+    toast(response.headers.get("X-Original-File") === "false"
+      ? "Downloaded saved text. Re-upload the source file to download the original."
+      : "Download started.");
+  } catch (error) {
+    toast(error.message || "Could not download this document.", true);
+  }
+}
+async function openDocument(docId) {
+  const tab = window.open("about:blank", "_blank");
+  if (!tab) {
+    toast("Allow pop-ups to open this document.", true);
+    return;
+  }
+  let objectUrl;
+  try {
+    const headers = new Headers();
+    if (authSession?.access_token) headers.set("Authorization", `Bearer ${authSession.access_token}`);
+    const response = await fetch(`${API}/documents/${docId}/file`, {headers});
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || `Could not open document (${response.status}).`);
+    }
+    let blob = await response.blob();
+    if (response.headers.get("X-Original-File") === "false") {
+      const savedText = escapeHTML(await blob.text());
+      blob = new Blob([`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Saved document text</title><style>body{margin:0;background:#101522;color:#e8edf7;font:16px/1.6 system-ui,sans-serif}.notice{padding:16px 24px;background:#42351b;color:#ffe7a3}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:900px;margin:32px auto;padding:0 24px;font:inherit}</style><div class="notice">This older upload has no stored original file. The saved extracted text is shown below; re-upload the source file to open the original.</div><pre>${savedText || "No extracted text was saved for this document."}</pre></html>`], {type:"text/html"});
+      toast("Showing saved text only. Re-upload this file to open the original.");
+    }
+    objectUrl = URL.createObjectURL(blob);
+    tab.location.href = objectUrl;
+    const timer = setInterval(() => {
+      if (tab.closed) {
+        clearInterval(timer);
+        openDocumentResources.delete(objectUrl);
+        URL.revokeObjectURL(objectUrl);
+      }
+    }, 1000);
+    openDocumentResources.set(objectUrl, timer);
+  } catch (error) {
+    tab.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    toast(error.message || "Could not open this document.", true);
+  }
+}
+$("#document-search").addEventListener("input", () => {
+  clearTimeout(documentSearchTimeout);
+  documentSearchTimeout = setTimeout(loadDocuments, 180);
+});
 async function uploadFile(file) {
   if (!file) return;
   const form = new FormData();
@@ -323,7 +428,8 @@ $("#chat-form").addEventListener("submit", async e => {
   wait.innerHTML = '<div class="message-avatar">✳</div><div class="message-body"><b>MindGo</b><p>Searching your knowledge...</p></div>';
   $("#chat-messages").appendChild(wait);
   try {
-    const result = await api("/assistant", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({message})});
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const result = await api("/assistant", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({message, timezone})});
     wait.remove(); addMessage("assistant", result.answer);
     $("#source-list").innerHTML = result.sources.length ? result.sources.map(s => `
       <div class="source-item"><b>${escapeHTML(s.filename)}</b><small>Retrieval relevance · ${s.score}</small></div>`).join("") :

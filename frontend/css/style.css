@@ -193,3 +193,15 @@ button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-vis
 .auth-message.error{color:var(--red)}
 .auth-privacy{margin:21px 0 0;padding-top:16px;border-top:1px solid var(--border-soft);color:var(--muted);font-size:9px;text-align:center}
 @media(max-width:480px){.auth-screen{padding:16px}.auth-card{padding:25px 20px;border-radius:16px}}
+.knowledge-search{display:flex;align-items:center;gap:10px;margin:-8px 0 16px;padding:0 12px;height:42px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);color:var(--muted)}
+.knowledge-search:focus-within{border-color:var(--violet);box-shadow:0 0 0 3px rgba(139,117,255,.1)}
+.knowledge-search>span{font-size:19px;color:var(--violet)}
+.knowledge-search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);font-size:11px}
+.knowledge-search input::placeholder{color:var(--subtle)}
+.knowledge-search small{font-size:8px;white-space:nowrap}
+.doc-card button.doc-title{display:block;width:100%;margin:0;padding:0;border:0;background:transparent;color:var(--text);font-size:10px;font-weight:600;line-height:1.5;text-align:left;overflow-wrap:anywhere}
+.doc-card button.doc-title:hover,.doc-card .doc-actions button.doc-open{color:var(--violet)}
+.doc-card .doc-actions>div{display:flex;gap:10px}
+.doc-card .doc-actions button.doc-open{font-weight:600}
+.doc-card .doc-actions button.doc-download{color:var(--blue)}
+@media(max-width:640px){.knowledge-search small{display:none}.document-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

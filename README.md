@@ -24,9 +24,9 @@ MINDGO combines a responsive workspace with a Python API, private user accounts,
 - **Semantic mode (optional):** Sentence Transformers `all-MiniLM-L6-v2` creates text embeddings and ranks document chunks by vector similarity. Install `requirements-advanced.txt` to enable it. The model is downloaded the first time semantic retrieval runs.
 - **TF-IDF fallback:** If Sentence Transformers is not installed or cannot load, scikit-learn TF-IDF ranks relevant passages.
 - **Keyword fallback:** A dependency-light fallback is used if the retrieval libraries are unavailable.
-- **Generation:** With Ollama running locally and `llama3.2` installed, MindGo answers general questions and grounds personal-file answers in retrieved passages. Without Ollama, it returns matching passages and clearly reports that generation is unavailable.
+- **Generation:** With Ollama running locally and `qwen2.5:3b` installed, MindGo answers general questions and grounds personal-file answers in retrieved passages. Current-date questions use the browser's timezone and system clock instead of relying on the language model. Without Ollama, it returns matching passages and clearly reports that generation is unavailable.
 
-On Apple Silicon, install and start Ollama with `brew install ollama` and `brew services start ollama`, then download the model with `ollama pull llama3.2`. The local backend uses `http://localhost:11434` by default. Hosted deployments need a separately hosted, reachable Ollama-compatible endpoint configured with `OLLAMA_URL`; a developer's localhost is not reachable by Render.
+On Apple Silicon, install and start Ollama with `brew install ollama` and `brew services start ollama`, then download the model with `ollama pull qwen2.5:3b`. The local backend uses `http://localhost:11434` by default. Hosted deployments need a separately hosted, reachable Ollama-compatible endpoint configured with `OLLAMA_URL`; a developer's localhost is not reachable by Render.
 
 Workflow recipes are stored as configurations; they do not yet execute external automations. For public use, configure email confirmation and a production SMTP provider in Supabase before sharing the app URL.
 
@@ -77,11 +77,23 @@ ollama run llama3.2
 
 ## Supported document formats
 
-TXT, Markdown, CSV, JSON, Python, JavaScript, HTML and CSS are supported directly. PDF extraction uses PyMuPDF; DOCX extraction uses python-docx. Uploads are limited to 10 MB, parsed in memory, and only extracted text is saved to the configured database.
+TXT, Markdown, CSV, JSON, Python, JavaScript, HTML and CSS are supported directly. PDF extraction uses PyMuPDF; DOCX extraction uses python-docx. Uploads are limited to 25 MB; the original file and extracted text are stored in the configured database so files can be searched, opened and downloaded later. Older uploads created before original-file storage was added can show or download only their saved text; re-upload the source file to open or download the original.
 
 ## Deploy a public multi-user instance
 
-The included [Render Blueprint](./render.yaml) hosts FastAPI, while Supabase provides PostgreSQL and email/password authentication. Each account's records are tagged with its authenticated Supabase user ID; the API scopes reads and writes to that identity. The browser only receives the Supabase public/anon key—never the database password or a service-role key.
+The [Vercel frontend + Render API setup](#deploy-the-frontend-to-vercel) keeps the 25 MB upload limit while using Vercel for the public website. The included [Render Blueprint](./render.yaml) can also host the frontend and FastAPI together. Supabase provides PostgreSQL and email/password authentication. Each account's records are tagged with its authenticated Supabase user ID; the API scopes reads and writes to that identity. The browser only receives the Supabase public/anon key—never the database password or a service-role key.
+
+## Deploy the frontend to Vercel
+
+This project uses a Python/FastAPI API. Keep that API on Render and deploy only the static frontend to Vercel; this avoids Vercel's serverless request-size limit and preserves 25 MB document uploads.
+
+1. Deploy the repository to Render using the included Blueprint. Set `DATABASE_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `FRONTEND_ORIGINS` in the Render service environment. Use the Supabase session-pooler URL for `DATABASE_URL`.
+2. Create a Vercel project from the same GitHub repository, with the repository root as the project root. Vercel uses `vercel.json` and `scripts/build-vercel.js` to build the static frontend.
+3. In Vercel project settings, add `MINDGO_API_ORIGIN` with the Render service origin only (for example, `https://mindgo.onrender.com`, no trailing path). Redeploy after setting it.
+4. Copy the deployed Vercel origin (for example, `https://your-project.vercel.app`) into Render's `FRONTEND_ORIGINS`. For multiple Vercel domains, separate origins with commas, then redeploy the Render service.
+5. In Supabase Authentication URL Configuration, set the Site URL to the Vercel origin and add it as an allowed redirect URL.
+
+Vercel only serves the website; do not put database passwords or Supabase secret keys in Vercel frontend variables. Set `OLLAMA_URL` on Render only if using a separately hosted, reachable Ollama-compatible service; `localhost` on your computer is not reachable by the deployed backend.
 
 1. Create a Supabase project. In **Authentication → URL Configuration**, set the Site URL to the Render URL after deployment and add `https://YOUR-APP.onrender.com/**` as an allowed redirect URL.
 2. From Supabase project settings, copy the **Project URL** and **publishable/anon key**. Do not use the service-role key.

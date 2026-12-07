@@ -5,6 +5,7 @@ __pycache__/
 venv/
 .env
 .env.local
+dist/
 
 # Local database and uploaded user documents
 data/*.db

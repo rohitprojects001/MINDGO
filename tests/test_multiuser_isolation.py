@@ -131,9 +131,92 @@ class MultiUserIsolationTests(unittest.TestCase):
             files={"file": ("notes.txt", b"private account notes", "text/plain")},
         )
         self.assertEqual(uploaded.status_code, 200)
+        document_id = uploaded.json()["id"]
+        opened = self.client.get(f"/api/documents/{document_id}/file")
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(opened.content, b"private account notes")
+        self.assertEqual(opened.headers["x-original-file"], "true")
 
         self.user_id = "account-two"
         self.assertEqual(self.client.get("/api/documents").json(), [])
+        self.assertEqual(self.client.get(f"/api/documents/{document_id}/file").status_code, 404)
+
+    def test_pdf_open_returns_original_bytes_and_marks_legacy_text(self):
+        pdf_bytes = b"%PDF-1.4\n% test PDF bytes\n%%EOF"
+        with patch.object(main, "extract_text", return_value="Extracted page text"):
+            uploaded = self.client.post(
+                "/api/documents",
+                files={"file": ("sample.pdf", pdf_bytes, "application/pdf")},
+            )
+        self.assertEqual(uploaded.status_code, 200)
+        opened = self.client.get(f"/api/documents/{uploaded.json()['id']}/file")
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(opened.content, pdf_bytes)
+        self.assertEqual(opened.headers["content-type"], "application/pdf")
+        self.assertEqual(opened.headers["x-original-file"], "true")
+        self.assertIn("inline", opened.headers["content-disposition"])
+        listed = self.client.get("/api/documents").json()
+        document = next(item for item in listed if item["id"] == uploaded.json()["id"])
+        self.assertEqual(document["file_size"], len(pdf_bytes))
+        downloaded = self.client.get(
+            f"/api/documents/{uploaded.json()['id']}/file",
+            params={"download": "true"},
+        )
+        self.assertEqual(downloaded.content, pdf_bytes)
+        self.assertIn("attachment", downloaded.headers["content-disposition"])
+
+        with main.db() as conn:
+            cur = conn.execute(
+                "INSERT INTO documents(owner_id,filename,content,created_at) VALUES(?,?,?,?)",
+                (self.user_id, "legacy.pdf", "Previously extracted text", "today"),
+            )
+            legacy_id = cur.lastrowid
+        legacy = self.client.get(f"/api/documents/{legacy_id}/file")
+        self.assertEqual(legacy.status_code, 200)
+        self.assertEqual(legacy.text, "Previously extracted text")
+        self.assertEqual(legacy.headers["x-original-file"], "false")
+        legacy_listing = self.client.get("/api/documents").json()
+        legacy_document = next(item for item in legacy_listing if item["id"] == legacy_id)
+        self.assertIsNone(legacy_document["file_size"])
+        legacy_download = self.client.get(
+            f"/api/documents/{legacy_id}/file",
+            params={"download": "true"},
+        )
+        self.assertEqual(legacy_download.text, "Previously extracted text")
+        self.assertIn('filename="legacy.pdf.txt"', legacy_download.headers["content-disposition"])
+        self.assertIn("attachment", legacy_download.headers["content-disposition"])
+
+    def test_document_search_matches_filename_and_extracted_text(self):
+        uploaded = self.client.post(
+            "/api/documents",
+            files={"file": ("lecture-notes.txt", b"Boolean algebra and logic gates", "text/plain")},
+        )
+        self.assertEqual(uploaded.status_code, 200)
+
+        by_name = self.client.get("/api/documents", params={"q": "lecture"})
+        by_content = self.client.get("/api/documents", params={"q": "BOOLEAN"})
+        self.assertEqual([doc["filename"] for doc in by_name.json()], ["lecture-notes.txt"])
+        self.assertEqual([doc["filename"] for doc in by_content.json()], ["lecture-notes.txt"])
+
+        self.user_id = "account-two"
+        self.assertEqual(self.client.get("/api/documents", params={"q": "Boolean"}).json(), [])
+
+    def test_upload_size_limit_is_25_mib(self):
+        payload = b"x" * main.MAX_UPLOAD_BYTES
+        with patch.object(main, "extract_text", return_value="Large upload"):
+            accepted = self.client.post(
+                "/api/documents",
+                files={"file": ("large.txt", payload, "text/plain")},
+            )
+            rejected = self.client.post(
+                "/api/documents",
+                files={"file": ("too-large.txt", payload + b"x", "text/plain")},
+            )
+
+        self.assertEqual(main.MAX_UPLOAD_BYTES, 25 * 1024 * 1024)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(rejected.status_code, 413)
+        self.assertEqual(rejected.json()["detail"], "Files must be 25 MB or smaller.")
 
     def test_assistant_can_find_a_document_by_filename(self):
         with main.db() as conn:
@@ -147,6 +230,19 @@ class MultiUserIsolationTests(unittest.TestCase):
 
         self.assertTrue(matches)
         self.assertEqual(matches[0]["filename"], "DE.pdf")
+
+    def test_retrieval_matches_common_subject_and_exam_wording(self):
+        with main.db() as conn:
+            conn.execute(
+                "INSERT INTO documents(owner_id,filename,content,created_at) VALUES(?,?,?,?)",
+                (self.user_id, "schedule.pdf", "Mathematics examination date: December 20.", "today"),
+            )
+
+        with patch.dict("sys.modules", {"sentence_transformers": None}):
+            matches = main.retrieve("When is my maths exam?", self.user_id)
+
+        self.assertTrue(matches)
+        self.assertEqual(matches[0]["filename"], "schedule.pdf")
 
     def test_assistant_can_answer_general_questions_without_document_matches(self):
         answer = "An electric motor converts electrical energy into mechanical motion."
@@ -167,6 +263,24 @@ class MultiUserIsolationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("Ollama is unavailable.", response.json()["answer"])
         self.assertIn("AI unavailable", response.json()["mode"])
+
+    def test_current_date_uses_client_timezone_without_llm_or_document_context(self):
+        timezone = "Asia/Kolkata"
+        expected = main.current_date_answer(timezone)
+        with patch.object(main, "retrieve") as retrieval, \
+             patch.object(main, "ask_ollama") as model:
+            response = self.client.post(
+                "/api/assistant",
+                json={"message": "Tell me todays date", "timezone": timezone},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["answer"], expected)
+        self.assertEqual(response.json()["mode"], "System date")
+        self.assertEqual(response.json()["sources"], [])
+        retrieval.assert_not_called()
+        model.assert_not_called()
+        self.assertFalse(main.asks_for_today("When is my maths exam?"))
 
 
 if __name__ == "__main__":

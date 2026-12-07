@@ -6,7 +6,7 @@
   <title>MINDGO — Personal AI Operating System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=20261210">
+  <link rel="stylesheet" href="/css/style.css?v=20261210-2">
 </head>
 <body>
 <main class="auth-screen" id="auth-screen" hidden>
@@ -208,6 +208,7 @@
       <!-- KNOWLEDGE -->
       <section class="page" id="page-knowledge">
         <div class="page-heading"><div><div class="eyebrow">YOUR PERSONAL KNOWLEDGE BASE</div><h1>Knowledge Vault<span class="violet">.</span></h1><p>Store, organize and retrieve information from your documents.</p></div><label class="primary-btn upload-cta">＋ Add document<input type="file" id="file-input" hidden accept=".txt,.md,.csv,.json,.py,.js,.html,.css,.pdf,.docx"></label></div>
+        <label class="knowledge-search"><span aria-hidden="true">⌕</span><input id="document-search" type="search" placeholder="Search filenames or text inside your documents..." autocomplete="off" aria-label="Search uploaded documents"><small>Search vault</small></label>
         <div class="upload-zone" id="drop-zone"><div class="upload-symbol">⇧</div><h3>Drop your knowledge here</h3><p>Drag and drop files, or <button id="browse-files" class="inline-link">browse files</button></p><small id="upload-storage-note">TXT, MD, CSV, code files, PDF and DOCX · Local storage</small></div>
         <div class="section-toolbar"><div><h3>Your documents</h3><small id="document-count">0 documents indexed</small></div><div class="filter-chip">▤ All files</div></div>
         <div id="document-grid" class="document-grid"><div class="empty-state">No documents yet. Upload your first file to get started.</div></div>
@@ -268,6 +269,7 @@
 </div>
 
 <div class="toast-region" id="toast-region"></div>
-<script src="/js/app.js?v=20261210-3"></script>
+<script src="/runtime-config.js"></script>
+<script src="/js/app.js?v=20261210-10"></script>
 </body>
 </html>

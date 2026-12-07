@@ -5,7 +5,7 @@ This file creates the API, stores workspace data in SQLite, and provides a
 small Retrieval-Augmented Generation (RAG) pipeline for uploaded documents.
 """
 
-from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 import httpx
 import io, os, sqlite3, re, json, urllib.request, urllib.error
 from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Optional
 
 BASE = Path(__file__).resolve().parent.parent
@@ -27,12 +28,19 @@ SUPABASE_ANON_KEY = (
     os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
     or os.getenv("SUPABASE_ANON_KEY", "").strip()
 )
+FRONTEND_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("FRONTEND_ORIGINS", "").split(",")
+    if origin.strip()
+]
 AUTH_ENABLED = bool(SUPABASE_URL and SUPABASE_ANON_KEY)
 IS_PRODUCTION = os.getenv("ENVIRONMENT", "").lower() == "production"
 OLLAMA_URL = os.getenv(
     "OLLAMA_URL",
     "" if IS_PRODUCTION else "http://localhost:11434/api/generate",
 ).strip()
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b").strip()
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 if bool(SUPABASE_URL) != bool(SUPABASE_ANON_KEY):
     raise RuntimeError("Set both SUPABASE_URL and SUPABASE_ANON_KEY, or leave both unset for local development.")
@@ -44,7 +52,7 @@ if IS_PRODUCTION and (not DATABASE_URL or not AUTH_ENABLED):
 app = FastAPI(title="MINDGO API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[],
+    allow_origins=FRONTEND_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
@@ -156,8 +164,11 @@ def init_db():
             CREATE TABLE IF NOT EXISTS documents (
                 id BIGSERIAL PRIMARY KEY,
                 owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-                filename TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
+                filename TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL,
+                file_data BYTEA, mime_type TEXT NOT NULL DEFAULT 'application/octet-stream'
             );
+            ALTER TABLE documents ADD COLUMN IF NOT EXISTS file_data BYTEA;
+            ALTER TABLE documents ADD COLUMN IF NOT EXISTS mime_type TEXT NOT NULL DEFAULT 'application/octet-stream';
             CREATE TABLE IF NOT EXISTS tasks (
                 id BIGSERIAL PRIMARY KEY,
                 owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -197,7 +208,9 @@ def init_db():
             owner_id TEXT NOT NULL DEFAULT 'local',
             filename TEXT NOT NULL,
             content TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            file_data BLOB,
+            mime_type TEXT NOT NULL DEFAULT 'application/octet-stream'
         );
         CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -238,6 +251,15 @@ def init_db():
             columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             if "owner_id" not in columns:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
+        document_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if "file_data" not in document_columns:
+            conn.execute("ALTER TABLE documents ADD COLUMN file_data BLOB")
+        if "mime_type" not in document_columns:
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN mime_type TEXT NOT NULL DEFAULT 'application/octet-stream'"
+            )
         # Add demo content only when the workspace is empty.
         if conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0:
             conn.execute("INSERT INTO projects(name,description,status,created_at) VALUES(?,?,?,?)",
@@ -256,6 +278,29 @@ def init_db():
 def now():
     return datetime.now().isoformat(timespec="seconds")
 
+def asks_for_today(message: str) -> bool:
+    normalized = message.lower().replace("’", "'")
+    asks_today = re.search(r"\btoday(?:'s|s)?\b", normalized)
+    asks_date = re.search(r"\b(date|day)\b", normalized)
+    asks_current_date = re.search(r"\bcurrent date\b|\bwhat(?:'s| is) the date\b", normalized)
+    return bool((asks_today and asks_date) or asks_current_date)
+
+def current_date_answer(timezone_name: Optional[str]) -> str:
+    if timezone_name:
+        try:
+            local_now = datetime.now(ZoneInfo(timezone_name))
+            timezone_label = timezone_name
+        except ZoneInfoNotFoundError:
+            local_now = datetime.now().astimezone()
+            timezone_label = local_now.tzname() or "local time"
+    else:
+        local_now = datetime.now().astimezone()
+        timezone_label = local_now.tzname() or "local time"
+    return (
+        f"Today is {local_now.strftime('%A, %B')} {local_now.day}, "
+        f"{local_now.year} ({timezone_label})."
+    )
+
 init_db()
 
 class TaskIn(BaseModel):
@@ -270,6 +315,7 @@ class ProjectIn(BaseModel):
 
 class ChatIn(BaseModel):
     message: str
+    timezone: Optional[str] = None
 
 class WorkflowIn(BaseModel):
     name: str
@@ -300,6 +346,18 @@ def chunks(text: str, size: int = 850):
     """Split long documents into overlapping chunks for retrieval."""
     text = re.sub(r"\s+", " ", text).strip()
     return [text[i:i+size] for i in range(0, len(text), size)] or []
+
+def normalized_retrieval_text(text: str) -> str:
+    synonyms = {
+        "maths": "math",
+        "mathematics": "math",
+        "mathematical": "math",
+        "examination": "exam",
+        "examinations": "exam",
+        "exams": "exam",
+    }
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return " ".join(synonyms.get(word, word) for word in words)
 
 _embedding_model = None
 
@@ -338,17 +396,20 @@ def retrieve(query: str, user_id: str, limit: int = 4):
             from sklearn.feature_extraction.text import TfidfVectorizer
             from sklearn.metrics.pairwise import cosine_similarity
             matrix = TfidfVectorizer(stop_words="english").fit_transform(
-                [query] + [f"{item['filename']} {item['text']}" for item in candidates]
+                [normalized_retrieval_text(query)] + [
+                    normalized_retrieval_text(f"{item['filename']} {item['text']}")
+                    for item in candidates
+                ]
             )
             scores = cosine_similarity(matrix[0:1], matrix[1:]).flatten()
             ranked = sorted(zip(scores, candidates), key=lambda pair: pair[0], reverse=True)
             return [{"score": round(float(score), 3), "retrieval": "tfidf", **item}
                     for score, item in ranked[:limit] if score > 0]
         except Exception:
-            terms = set(re.findall(r"\w+", query.lower()))
+            terms = set(normalized_retrieval_text(query).split())
             ranked = []
             for item in candidates:
-                words = set(re.findall(r"\w+", f"{item['filename']} {item['text']}".lower()))
+                words = set(normalized_retrieval_text(f"{item['filename']} {item['text']}").split())
                 score = len(terms & words) / max(len(terms), 1)
                 ranked.append((score, item))
             ranked.sort(key=lambda pair: pair[0], reverse=True)
@@ -360,9 +421,10 @@ def ask_ollama(prompt: str) -> tuple[Optional[str], Optional[str]]:
     if not OLLAMA_URL:
         return None, "AI generation is not configured on this server."
     payload = json.dumps({
-        "model": "llama3.2",
+        "model": OLLAMA_MODEL,
         "prompt": prompt,
-        "stream": False
+        "stream": False,
+        "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 384},
     }).encode()
     request = urllib.request.Request(
         OLLAMA_URL,
@@ -429,6 +491,7 @@ def public_config():
         "database_configured": bool(DATABASE_URL),
         "storage_mode": "postgres" if DATABASE_URL else "sqlite",
         "ollama_enabled": bool(OLLAMA_URL),
+        "ollama_model": OLLAMA_MODEL if OLLAMA_URL else "",
     }
 
 @app.get("/api/overview")
@@ -448,13 +511,60 @@ def overview(user_id: str = Depends(current_user)):
             "completion_rate": round(done/tasks*100) if tasks else 0, "recent_tasks": [dict(x) for x in recent]}
 
 @app.get("/api/documents")
-def list_documents(user_id: str = Depends(current_user)):
+def list_documents(q: str = "", user_id: str = Depends(current_user)):
+    query = q.strip()[:200]
     with db() as conn:
-        rows = conn.execute(
-            "SELECT id,filename,created_at,LENGTH(content) AS chars FROM documents WHERE owner_id=? ORDER BY id DESC",
-            (user_id,),
-        ).fetchall()
+        if query:
+            pattern = f"%{query.lower()}%"
+            rows = conn.execute(
+                """SELECT id,filename,created_at,LENGTH(content) AS chars,
+                          LENGTH(file_data) AS file_size
+                   FROM documents
+                   WHERE owner_id=? AND (LOWER(filename) LIKE ? OR LOWER(content) LIKE ?)
+                   ORDER BY id DESC""",
+                (user_id, pattern, pattern),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT id,filename,created_at,LENGTH(content) AS chars,
+                          LENGTH(file_data) AS file_size
+                   FROM documents WHERE owner_id=? ORDER BY id DESC""",
+                (user_id,),
+            ).fetchall()
     return [dict(r) for r in rows]
+
+@app.get("/api/documents/{doc_id}/file")
+def open_document(doc_id: int, download: bool = False, user_id: str = Depends(current_user)):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT filename,content,file_data,mime_type FROM documents WHERE id=? AND owner_id=?",
+            (doc_id, user_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Document not found.")
+
+    filename = row["filename"]
+    if row["file_data"] is None:
+        saved_filename = f"{filename}.txt"
+        return Response(
+            content=row["content"],
+            media_type="text/plain; charset=utf-8",
+            headers={
+                "Content-Disposition": f'{"attachment" if download else "inline"}; filename="{saved_filename}"',
+                "X-Original-File": "false",
+            },
+        )
+
+    is_pdf = Path(filename).suffix.lower() == ".pdf"
+    return Response(
+        content=bytes(row["file_data"]),
+        media_type="application/pdf" if is_pdf else "application/octet-stream",
+        headers={
+            "Content-Disposition": f'{"attachment" if download or not is_pdf else "inline"}; filename="{filename}"',
+            "X-Original-File": "true",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 @app.post("/api/documents")
 async def upload_document(file: UploadFile = File(...), user_id: str = Depends(current_user)):
@@ -464,14 +574,15 @@ async def upload_document(file: UploadFile = File(...), user_id: str = Depends(c
         ".txt", ".md", ".csv", ".json", ".py", ".js", ".html", ".css", ".pdf", ".docx"
     }:
         raise HTTPException(status_code=415, detail="This file type is not supported.")
-    file_bytes = await file.read(10 * 1024 * 1024 + 1)
-    if len(file_bytes) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Files must be 10 MB or smaller.")
+    file_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files must be 25 MB or smaller.")
     content = extract_text(safe_name, file_bytes)
+    mime_type = "application/pdf" if Path(safe_name).suffix.lower() == ".pdf" else "application/octet-stream"
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO documents(owner_id,filename,content,created_at) VALUES(?,?,?,?)",
-            (user_id, safe_name, content, now()),
+            "INSERT INTO documents(owner_id,filename,content,created_at,file_data,mime_type) VALUES(?,?,?,?,?,?)",
+            (user_id, safe_name, content, now(), file_bytes, mime_type),
         )
         doc_id = cur.lastrowid
     return {"id": doc_id, "filename": safe_name, "characters": len(content), "message": "Document added to Knowledge Vault."}
@@ -558,35 +669,44 @@ def create_workflow(item: WorkflowIn, user_id: str = Depends(current_user)):
 @app.post("/api/assistant")
 def assistant(chat: ChatIn, user_id: str = Depends(current_user)):
     """Answer general questions and ground personal-document answers in retrieved context."""
-    matches = retrieve(chat.message, user_id)
-    context = "\n\n".join(
-        f"[Source: {m['filename']} | relevance: {m['score']}]\n{m['text']}"
-        for m in matches
-    )
-    prompt = (
-        "You are MindGo, a helpful and careful AI assistant. "
-        "Answer general knowledge questions from your general knowledge, even when no "
-        "uploaded-document context is available. For questions about the user's own files, "
-        "use only relevant supplied context, cite the source filename, and never invent "
-        "document facts. If a requested file is not represented in the context, say you "
-        "cannot find it in the Knowledge Vault and ask the user to upload it. Never claim "
-        "to access the user's computer or files that were not uploaded.\n\n"
-        f"CONTEXT:\n{context or 'No relevant uploaded documents were found.'}\n\n"
-        f"USER QUESTION: {chat.message}\n\nAnswer clearly and concisely."
-    )
-    answer, model_error = ask_ollama(prompt)
-    mode = "Ollama + document retrieval" if answer else "Document retrieval only"
-    if not answer:
-        warning = f"{model_error}\n\n" if model_error else ""
-        if matches:
-            answer = (warning + "I found these relevant passages in your Knowledge Vault:\n\n" +
-                      "\n\n".join(f"**{m['filename']}** (match {m['score']}): {m['text'][:550]}" for m in matches) +
-                      "\n\nThe passages above are shown without a generated summary.")
-        else:
-            answer = (warning + "I couldn't find a matching document in your Knowledge Vault. "
-                      "Upload a TXT, PDF or DOCX file if you want me to search your files.")
-        if model_error:
-            mode = "Document retrieval only · AI unavailable"
+    if asks_for_today(chat.message):
+        matches = []
+        answer = current_date_answer(chat.timezone)
+        mode = "System date"
+    else:
+        matches = retrieve(chat.message, user_id)
+        context = "\n\n".join(
+            f"[Source: {m['filename']} | relevance: {m['score']}]\n{m['text']}"
+            for m in matches
+        )
+        current_time = datetime.now().astimezone().strftime("%A, %B %d, %Y %H:%M %Z")
+        prompt = (
+            "You are MindGo, a helpful and careful AI assistant. "
+            f"The authoritative current date and time is {current_time}. Never infer today's "
+            "date from an exam, event, or other date mentioned in a document. "
+            "Answer general knowledge questions from your general knowledge, even when no "
+            "uploaded-document context is available. For questions about the user's own files, "
+            "use only relevant supplied context, cite the source filename, and never invent "
+            "document facts. If a requested file or personal fact is not represented in the "
+            "context, say that you cannot find it in the Knowledge Vault and ask the user to "
+            "upload a relevant document. Never claim to access the user's computer or files "
+            "that were not uploaded.\n\n"
+            f"CONTEXT:\n{context or 'No relevant uploaded documents were found.'}\n\n"
+            f"USER QUESTION: {chat.message}\n\nAnswer clearly and concisely."
+        )
+        answer, model_error = ask_ollama(prompt)
+        mode = f"{OLLAMA_MODEL} + document retrieval" if answer else "Document retrieval only"
+        if not answer:
+            warning = f"{model_error}\n\n" if model_error else ""
+            if matches:
+                answer = (warning + "I found these relevant passages in your Knowledge Vault:\n\n" +
+                          "\n\n".join(f"**{m['filename']}** (match {m['score']}): {m['text'][:550]}" for m in matches) +
+                          "\n\nThe passages above are shown without a generated summary.")
+            else:
+                answer = (warning + "I couldn't find a matching document in your Knowledge Vault. "
+                          "Upload a TXT, PDF or DOCX file if you want me to search your files.")
+            if model_error:
+                mode = "Document retrieval only · AI unavailable"
     with db() as conn:
         conn.execute(
             "INSERT INTO chats(owner_id,role,message,created_at) VALUES(?,?,?,?)",
