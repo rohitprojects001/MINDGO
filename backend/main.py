@@ -5,48 +5,197 @@ This file creates the API, stores workspace data in SQLite, and provides a
 small Retrieval-Augmented Generation (RAG) pipeline for uploaded documents.
 """
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from pathlib import Path
-import sqlite3, shutil, re, json, urllib.request, urllib.error
+import httpx
+import io, os, sqlite3, re, json, urllib.request, urllib.error
 from datetime import datetime
 from typing import Optional
 
 BASE = Path(__file__).resolve().parent.parent
 DB_PATH = BASE / "data" / "workspace.db"
-UPLOAD_DIR = BASE / "data" / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+AUTH_ENABLED = bool(SUPABASE_URL and SUPABASE_ANON_KEY)
+IS_PRODUCTION = os.getenv("ENVIRONMENT", "").lower() == "production"
+OLLAMA_URL = os.getenv(
+    "OLLAMA_URL",
+    "" if IS_PRODUCTION else "http://localhost:11434/api/generate",
+).strip()
+
+if bool(SUPABASE_URL) != bool(SUPABASE_ANON_KEY):
+    raise RuntimeError("Set both SUPABASE_URL and SUPABASE_ANON_KEY, or leave both unset for local development.")
+if DATABASE_URL and not AUTH_ENABLED:
+    raise RuntimeError("DATABASE_URL requires Supabase Auth configuration for private user data.")
+if IS_PRODUCTION and (not DATABASE_URL or not AUTH_ENABLED):
+    raise RuntimeError("Production requires DATABASE_URL, SUPABASE_URL, and SUPABASE_ANON_KEY.")
 
 app = FastAPI(title="MINDGO API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # For a local college demo; restrict this in production.
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=[],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if IS_PRODUCTION:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+class PostgresRow:
+    def __init__(self, values):
+        self.values = values
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return tuple(self.values.values())[key]
+        return self.values[key]
+
+    def __iter__(self):
+        return iter(self.values)
+
+    def keys(self):
+        return self.values.keys()
+
+    def __len__(self):
+        return len(self.values)
+
+class PostgresCursor:
+    def __init__(self, cursor):
+        self.cursor = cursor
+        self._lastrowid = None
+        self._lastrowid_loaded = False
+
+    @staticmethod
+    def _row(row):
+        return PostgresRow(row) if row is not None else None
+
+    def fetchone(self):
+        return self._row(self.cursor.fetchone())
+
+    def fetchall(self):
+        return [self._row(row) for row in self.cursor.fetchall()]
+
+    @property
+    def rowcount(self):
+        return self.cursor.rowcount
+
+    @property
+    def lastrowid(self):
+        if not self._lastrowid_loaded:
+            row = self.fetchone()
+            self._lastrowid = row["id"] if row else None
+            self._lastrowid_loaded = True
+        return self._lastrowid
+
+class PostgresConnection:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __enter__(self):
+        self.connection.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return self.connection.__exit__(exc_type, exc_value, traceback)
+
+    def execute(self, query, parameters=()):
+        statement = query.replace("?", "%s")
+        if statement.lstrip().upper().startswith("INSERT") and "RETURNING" not in statement.upper():
+            statement += " RETURNING id"
+        return PostgresCursor(self.connection.execute(statement, parameters))
+
+    def executemany(self, query, parameters):
+        return PostgresCursor(self.connection.cursor().executemany(query.replace("?", "%s"), parameters))
+
+    def executescript(self, script):
+        for statement in script.split(";"):
+            if statement.strip():
+                self.connection.execute(statement)
+
 def db():
-    """Open a SQLite connection. Row objects let us access columns by name."""
+    """Use managed Postgres when configured; preserve SQLite for local development."""
+    if DATABASE_URL:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        url = DATABASE_URL
+        if url.startswith("postgres://"):
+            url = "postgresql://" + url[len("postgres://"):]
+        if url.startswith("postgresql://") and "sslmode=" not in url:
+            url += ("&" if "?" in url else "?") + "sslmode=require"
+        return PostgresConnection(psycopg.connect(url, row_factory=dict_row))
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
 
 def init_db():
     """Create tables the first time the app starts."""
+    if DATABASE_URL:
+        with db() as conn:
+            conn.executescript("""
+            CREATE TABLE IF NOT EXISTS documents (
+                id BIGSERIAL PRIMARY KEY,
+                owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tasks (
+                id BIGSERIAL PRIMARY KEY,
+                owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+                title TEXT NOT NULL, project TEXT DEFAULT 'Personal',
+                priority TEXT DEFAULT 'Medium', status TEXT DEFAULT 'Open',
+                due_date TEXT DEFAULT '', created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS projects (
+                id BIGSERIAL PRIMARY KEY,
+                owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, description TEXT DEFAULT '',
+                status TEXT DEFAULT 'Active', created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS chats (
+                id BIGSERIAL PRIMARY KEY,
+                owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL, message TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workflows (
+                id BIGSERIAL PRIMARY KEY,
+                owner_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, trigger_name TEXT NOT NULL, action_name TEXT NOT NULL,
+                enabled INTEGER DEFAULT 1, created_at TEXT NOT NULL
+            );
+            ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE tasks ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE chats ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE workflows ENABLE ROW LEVEL SECURITY;
+            """)
+        return
+
     with db() as conn:
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS documents (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL DEFAULT 'local',
             filename TEXT NOT NULL,
             content TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS tasks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL DEFAULT 'local',
             title TEXT NOT NULL,
             project TEXT DEFAULT 'Personal',
             priority TEXT DEFAULT 'Medium',
@@ -56,6 +205,7 @@ def init_db():
         );
         CREATE TABLE IF NOT EXISTS projects (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL DEFAULT 'local',
             name TEXT NOT NULL,
             description TEXT DEFAULT '',
             status TEXT DEFAULT 'Active',
@@ -63,12 +213,14 @@ def init_db():
         );
         CREATE TABLE IF NOT EXISTS chats (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL DEFAULT 'local',
             role TEXT NOT NULL,
             message TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS workflows (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id TEXT NOT NULL DEFAULT 'local',
             name TEXT NOT NULL,
             trigger_name TEXT NOT NULL,
             action_name TEXT NOT NULL,
@@ -76,6 +228,10 @@ def init_db():
             created_at TEXT NOT NULL
         );
         """)
+        for table in ("documents", "tasks", "projects", "chats", "workflows"):
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "owner_id" not in columns:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'local'")
         # Add demo content only when the workspace is empty.
         if conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0] == 0:
             conn.execute("INSERT INTO projects(name,description,status,created_at) VALUES(?,?,?,?)",
@@ -114,25 +270,25 @@ class WorkflowIn(BaseModel):
     trigger_name: str
     action_name: str
 
-def extract_text(filename: str, path: Path) -> str:
+def extract_text(filename: str, file_bytes: bytes) -> str:
     """Extract text from common formats. TXT/MD work without extra packages."""
     suffix = Path(filename).suffix.lower()
     if suffix in [".txt", ".md", ".csv", ".json", ".py", ".js", ".html", ".css"]:
-        return path.read_text(encoding="utf-8", errors="ignore")
+        return file_bytes.decode("utf-8", errors="ignore")
     if suffix == ".pdf":
         try:
             import fitz  # Optional package: PyMuPDF
-            doc = fitz.open(path)
+            doc = fitz.open(stream=file_bytes, filetype="pdf")
             return "\n".join(page.get_text() for page in doc)
         except Exception:
-            return "[PDF stored. Install PyMuPDF with: pip install pymupdf to extract its text.]"
+            return "[PDF text extraction unavailable. Install PyMuPDF with: pip install pymupdf.]"
     if suffix == ".docx":
         try:
             from docx import Document  # Optional package: python-docx
-            return "\n".join(p.text for p in Document(path).paragraphs)
+            return "\n".join(p.text for p in Document(io.BytesIO(file_bytes)).paragraphs)
         except Exception:
-            return "[DOCX stored. Install python-docx to extract its text.]"
-    return "[File stored, but this format is not yet text-extractable.]"
+            return "[DOCX text extraction unavailable. Install python-docx with: pip install python-docx.]"
+    return "[This file format is not text-extractable.]"
 
 def chunks(text: str, size: int = 850):
     """Split long documents into overlapping chunks for retrieval."""
@@ -141,11 +297,13 @@ def chunks(text: str, size: int = 850):
 
 _embedding_model = None
 
-def retrieve(query: str, limit: int = 4):
+def retrieve(query: str, user_id: str, limit: int = 4):
     """Hybrid-ready retrieval: use sentence embeddings when installed, otherwise TF-IDF."""
     global _embedding_model
     with db() as conn:
-        docs = conn.execute("SELECT id,filename,content FROM documents").fetchall()
+        docs = conn.execute(
+            "SELECT id,filename,content FROM documents WHERE owner_id=?", (user_id,)
+        ).fetchall()
     candidates = [
         {"document_id": doc["id"], "filename": doc["filename"], "text": chunk}
         for doc in docs for chunk in chunks(doc["content"])
@@ -193,13 +351,15 @@ def retrieve(query: str, limit: int = 4):
 
 def ask_ollama(prompt: str) -> Optional[str]:
     """Try a free local Ollama model. No cloud API key is needed."""
+    if not OLLAMA_URL:
+        return None
     payload = json.dumps({
         "model": "llama3.2",
         "prompt": prompt,
         "stream": False
     }).encode()
     request = urllib.request.Request(
-        "http://localhost:11434/api/generate",
+        OLLAMA_URL,
         data=payload,
         headers={"Content-Type": "application/json"}
     )
@@ -209,113 +369,177 @@ def ask_ollama(prompt: str) -> Optional[str]:
     except Exception:
         return None
 
+def current_user(request: Request) -> str:
+    if not AUTH_ENABLED:
+        return "local"
+
+    authorization = request.headers.get("authorization", "")
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Sign in to access your workspace.")
+
+    try:
+        response = httpx.get(
+            f"{SUPABASE_URL}/auth/v1/user",
+            headers={"apikey": SUPABASE_ANON_KEY, "Authorization": authorization},
+            timeout=8,
+        )
+        response.raise_for_status()
+        user = response.json()
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code in (401, 403):
+            raise HTTPException(status_code=401, detail="Your session expired. Please sign in again.")
+        raise HTTPException(status_code=503, detail="Authentication service is temporarily unavailable.")
+    except httpx.RequestError:
+        raise HTTPException(status_code=503, detail="Could not reach the authentication service.")
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Authentication service returned an invalid response.")
+
+    user_id = user.get("id")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authentication returned no user identity.")
+    return user_id
+
 @app.get("/api/health")
 def health():
     return {"status": "online", "app": "MINDGO", "time": now()}
 
+@app.get("/api/config")
+def public_config():
+    return {
+        "auth_enabled": AUTH_ENABLED,
+        "supabase_url": SUPABASE_URL if AUTH_ENABLED else "",
+        "supabase_anon_key": SUPABASE_ANON_KEY if AUTH_ENABLED else "",
+        "ollama_enabled": bool(OLLAMA_URL),
+    }
+
 @app.get("/api/overview")
-def overview():
+def overview(user_id: str = Depends(current_user)):
     with db() as conn:
-        docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
-        tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-        done = conn.execute("SELECT COUNT(*) FROM tasks WHERE status='Completed'").fetchone()[0]
-        projects = conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
-        recent = conn.execute("SELECT id,title,priority,status,project FROM tasks ORDER BY id DESC LIMIT 5").fetchall()
+        docs = conn.execute("SELECT COUNT(*) FROM documents WHERE owner_id=?", (user_id,)).fetchone()[0]
+        tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE owner_id=?", (user_id,)).fetchone()[0]
+        done = conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE owner_id=? AND status='Completed'", (user_id,)
+        ).fetchone()[0]
+        projects = conn.execute("SELECT COUNT(*) FROM projects WHERE owner_id=?", (user_id,)).fetchone()[0]
+        recent = conn.execute(
+            "SELECT id,title,priority,status,project FROM tasks WHERE owner_id=? ORDER BY id DESC LIMIT 5",
+            (user_id,),
+        ).fetchall()
     return {"documents": docs, "tasks": tasks, "completed": done, "projects": projects,
             "completion_rate": round(done/tasks*100) if tasks else 0, "recent_tasks": [dict(x) for x in recent]}
 
 @app.get("/api/documents")
-def list_documents():
+def list_documents(user_id: str = Depends(current_user)):
     with db() as conn:
-        rows = conn.execute("SELECT id,filename,created_at,LENGTH(content) AS chars FROM documents ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            "SELECT id,filename,created_at,LENGTH(content) AS chars FROM documents WHERE owner_id=? ORDER BY id DESC",
+            (user_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 @app.post("/api/documents")
-async def upload_document(file: UploadFile = File(...)):
-    """Save an uploaded file and extract its text for the knowledge vault."""
+async def upload_document(file: UploadFile = File(...), user_id: str = Depends(current_user)):
+    """Extract uploaded content in memory and save it to the user's knowledge vault."""
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", file.filename or "upload.txt")
-    destination = UPLOAD_DIR / f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{safe_name}"
-    with destination.open("wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-    content = extract_text(safe_name, destination)
+    if Path(safe_name).suffix.lower() not in {
+        ".txt", ".md", ".csv", ".json", ".py", ".js", ".html", ".css", ".pdf", ".docx"
+    }:
+        raise HTTPException(status_code=415, detail="This file type is not supported.")
+    file_bytes = await file.read(10 * 1024 * 1024 + 1)
+    if len(file_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Files must be 10 MB or smaller.")
+    content = extract_text(safe_name, file_bytes)
     with db() as conn:
-        cur = conn.execute("INSERT INTO documents(filename,content,created_at) VALUES(?,?,?)",
-                           (safe_name, content, now()))
+        cur = conn.execute(
+            "INSERT INTO documents(owner_id,filename,content,created_at) VALUES(?,?,?,?)",
+            (user_id, safe_name, content, now()),
+        )
         doc_id = cur.lastrowid
     return {"id": doc_id, "filename": safe_name, "characters": len(content), "message": "Document added to Knowledge Vault."}
 
 @app.delete("/api/documents/{doc_id}")
-def delete_document(doc_id: int):
+def delete_document(doc_id: int, user_id: str = Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+        cur = conn.execute("DELETE FROM documents WHERE id=? AND owner_id=?", (doc_id, user_id))
         if cur.rowcount == 0:
             raise HTTPException(404, "Document not found")
     return {"message": "Document deleted"}
 
 @app.get("/api/tasks")
-def list_tasks():
+def list_tasks(user_id: str = Depends(current_user)):
     with db() as conn:
-        rows = conn.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            "SELECT id,title,project,priority,status,due_date,created_at FROM tasks WHERE owner_id=? ORDER BY id DESC",
+            (user_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 @app.post("/api/tasks")
-def create_task(task: TaskIn):
+def create_task(task: TaskIn, user_id: str = Depends(current_user)):
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO tasks(title,project,priority,status,due_date,created_at) VALUES(?,?,?,?,?,?)",
-            (task.title, task.project, task.priority, "Open", task.due_date, now()))
+            "INSERT INTO tasks(owner_id,title,project,priority,status,due_date,created_at) VALUES(?,?,?,?,?,?,?)",
+            (user_id, task.title, task.project, task.priority, "Open", task.due_date, now()))
         task_id = cur.lastrowid
     return {"id": task_id, **task.model_dump(), "status": "Open"}
 
 @app.patch("/api/tasks/{task_id}/complete")
-def complete_task(task_id: int):
+def complete_task(task_id: int, user_id: str = Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("UPDATE tasks SET status='Completed' WHERE id=?", (task_id,))
+        cur = conn.execute("UPDATE tasks SET status='Completed' WHERE id=? AND owner_id=?", (task_id, user_id))
         if cur.rowcount == 0:
             raise HTTPException(404, "Task not found")
     return {"message": "Task marked completed"}
 
 @app.delete("/api/tasks/{task_id}")
-def delete_task(task_id: int):
+def delete_task(task_id: int, user_id: str = Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        cur = conn.execute("DELETE FROM tasks WHERE id=? AND owner_id=?", (task_id, user_id))
         if cur.rowcount == 0:
             raise HTTPException(404, "Task not found")
     return {"message": "Task deleted"}
 
 @app.get("/api/projects")
-def list_projects():
+def list_projects(user_id: str = Depends(current_user)):
     with db() as conn:
-        rows = conn.execute("SELECT * FROM projects ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            "SELECT id,name,description,status,created_at FROM projects WHERE owner_id=? ORDER BY id DESC",
+            (user_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 @app.post("/api/projects")
-def create_project(project: ProjectIn):
+def create_project(project: ProjectIn, user_id: str = Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("INSERT INTO projects(name,description,status,created_at) VALUES(?,?,?,?)",
-                           (project.name, project.description, "Active", now()))
+        cur = conn.execute(
+            "INSERT INTO projects(owner_id,name,description,status,created_at) VALUES(?,?,?,?,?)",
+            (user_id, project.name, project.description, "Active", now()),
+        )
         project_id = cur.lastrowid
     return {"id": project_id, **project.model_dump(), "status": "Active"}
 
 @app.get("/api/workflows")
-def list_workflows():
+def list_workflows(user_id: str = Depends(current_user)):
     with db() as conn:
-        rows = conn.execute("SELECT * FROM workflows ORDER BY id DESC").fetchall()
+        rows = conn.execute(
+            "SELECT id,name,trigger_name,action_name,enabled,created_at FROM workflows WHERE owner_id=? ORDER BY id DESC",
+            (user_id,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 @app.post("/api/workflows")
-def create_workflow(item: WorkflowIn):
+def create_workflow(item: WorkflowIn, user_id: str = Depends(current_user)):
     with db() as conn:
         cur = conn.execute(
-            "INSERT INTO workflows(name,trigger_name,action_name,enabled,created_at) VALUES(?,?,?,?,?)",
-            (item.name, item.trigger_name, item.action_name, 1, now()))
+            "INSERT INTO workflows(owner_id,name,trigger_name,action_name,enabled,created_at) VALUES(?,?,?,?,?,?)",
+            (user_id, item.name, item.trigger_name, item.action_name, 1, now()))
         workflow_id = cur.lastrowid
     return {"id": workflow_id, **item.model_dump(), "enabled": 1}
 
 @app.post("/api/assistant")
-def assistant(chat: ChatIn):
+def assistant(chat: ChatIn, user_id: str = Depends(current_user)):
     """RAG: retrieve relevant uploaded knowledge, then optionally ask local Ollama."""
-    matches = retrieve(chat.message)
+    matches = retrieve(chat.message, user_id)
     context = "\n\n".join(
         f"[Source: {m['filename']} | relevance: {m['score']}]\n{m['text']}"
         for m in matches
@@ -339,16 +563,25 @@ def assistant(chat: ChatIn):
                       "Upload a TXT, PDF or DOCX file, then ask me again. "
                       "For local LLM answers, install Ollama and run `ollama run llama3.2`.")
     with db() as conn:
-        conn.execute("INSERT INTO chats(role,message,created_at) VALUES(?,?,?)", ("user", chat.message, now()))
-        conn.execute("INSERT INTO chats(role,message,created_at) VALUES(?,?,?)", ("assistant", answer, now()))
+        conn.execute(
+            "INSERT INTO chats(owner_id,role,message,created_at) VALUES(?,?,?,?)",
+            (user_id, "user", chat.message, now()),
+        )
+        conn.execute(
+            "INSERT INTO chats(owner_id,role,message,created_at) VALUES(?,?,?,?)",
+            (user_id, "assistant", answer, now()),
+        )
     return {"answer": answer, "mode": mode, "retrieval_engine": matches[0]["retrieval"] if matches else "none", "sources": [
         {"filename": m["filename"], "score": m["score"]} for m in matches
     ]}
 
 @app.get("/api/chats")
-def chat_history():
+def chat_history(user_id: str = Depends(current_user)):
     with db() as conn:
-        rows = conn.execute("SELECT * FROM chats ORDER BY id DESC LIMIT 30").fetchall()
+        rows = conn.execute(
+            "SELECT id,role,message,created_at FROM chats WHERE owner_id=? ORDER BY id DESC LIMIT 30",
+            (user_id,),
+        ).fetchall()
     return [dict(r) for r in reversed(rows)]
 
 # Serve the website from the same FastAPI server.

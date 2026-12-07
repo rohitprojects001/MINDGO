@@ -4,12 +4,21 @@ const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 let currentFilter = "All";
 let currentModalType = null;
+let authClient = null;
+let authSession = null;
+let authMode = "signin";
 
 async function api(path, options = {}) {
   // One reusable fetch helper keeps API calls consistent.
-  const response = await fetch(`${API}${path}`, options);
+  const headers = new Headers(options.headers || {});
+  if (authSession?.access_token) headers.set("Authorization", `Bearer ${authSession.access_token}`);
+  const response = await fetch(`${API}${path}`, {...options, headers});
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
+    if (response.status === 401 && authClient) {
+      await authClient.auth.signOut();
+      throw new Error("Your session expired. Please sign in again.");
+    }
     throw new Error(body.detail || `Request failed (${response.status})`);
   }
   return response.json();
@@ -27,6 +36,145 @@ function escapeHTML(value = "") {
     "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
   }[ch]));
 }
+function showAuth(message = "", isError = false) {
+  authSession = null;
+  $("#app-shell").hidden = true;
+  $("#auth-screen").hidden = false;
+  $("#logout-btn").hidden = true;
+  const status = $("#auth-message");
+  status.textContent = message;
+  status.classList.toggle("error", isError);
+}
+function showWorkspace(session) {
+  const wasHidden = $("#app-shell").hidden;
+  authSession = session;
+  $("#auth-screen").hidden = true;
+  $("#app-shell").hidden = false;
+  $("#logout-btn").hidden = false;
+  const email = session.user.email || "Your account";
+  $("#profile-name").textContent = email.split("@")[0];
+  $("#profile-email").textContent = email;
+  $("#logout-btn").textContent = email.charAt(0).toUpperCase();
+  if (wasHidden) loadOverview();
+}
+function renderAuthMode() {
+  const signUp = authMode === "signup";
+  $("#auth-title").innerHTML = `${signUp ? "Create your account" : "Welcome back"}<span class="violet">.</span>`;
+  $("#auth-submit").textContent = signUp ? "Create account" : "Sign in";
+  $("#auth-mode-switch").textContent = signUp ? "Already have an account? Sign in" : "Create an account";
+  $("#auth-description").textContent = signUp
+    ? "Create a private workspace for your knowledge, projects, and ideas."
+    : "Sign in to organize your knowledge, projects, and ideas.";
+  $("#auth-password").autocomplete = signUp ? "new-password" : "current-password";
+  $("#auth-message").textContent = "";
+  $("#auth-message").classList.remove("error");
+}
+function applyDeploymentConfig(config) {
+  if (!config.auth_enabled) return;
+  $("#workspace-mode").textContent = "Private cloud workspace";
+  $("#storage-title").textContent = "Cloud storage";
+  $("#storage-status").textContent = "Connected";
+  $("#storage-note").textContent = "Saved to your private account.";
+  $("#system-location").textContent = "CLOUD";
+  $("#system-note").textContent = "Workspace data is isolated by account.";
+  $("#upload-storage-note").textContent = "Supported files up to 10 MB · Private account storage";
+  $("#settings-ai-description").textContent = config.ollama_enabled
+    ? "The hosted assistant uses retrieval and the configured Ollama endpoint."
+    : "The hosted assistant answers from your private documents using retrieval.";
+  $("#settings-ai-provider").textContent = config.ollama_enabled
+    ? "Provider: Configured Ollama endpoint"
+    : "Provider: Private document retrieval";
+  $("#settings-retrieval-engine").textContent = "Engine: TF-IDF with keyword fallback";
+  $("#settings-privacy-description").textContent = "Workspace records are stored in Supabase Postgres and scoped to your account.";
+  $("#settings-privacy-mode").textContent = "Mode: Private cloud account";
+  if (!config.ollama_enabled) {
+    $("#llm-status").textContent = "Not configured on hosted server";
+  }
+}
+async function loadSupabaseSdk() {
+  if (window.supabase?.createClient) return;
+  await new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2";
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("Could not load the authentication client."));
+    document.head.appendChild(script);
+  });
+}
+async function initializeApp() {
+  try {
+    const response = await fetch(`${API}/config`);
+    if (!response.ok) throw new Error(`Configuration request failed (${response.status}).`);
+    const config = await response.json();
+    if (!config.auth_enabled) {
+      $("#auth-screen").hidden = true;
+      $("#app-shell").hidden = false;
+      $("#logout-btn").hidden = true;
+      loadOverview();
+      return;
+    }
+
+    applyDeploymentConfig(config);
+    await loadSupabaseSdk();
+    authClient = window.supabase.createClient(config.supabase_url, config.supabase_anon_key);
+    const {data, error} = await authClient.auth.getSession();
+    if (error) throw error;
+    authClient.auth.onAuthStateChange((_event, session) => {
+      if (session) showWorkspace(session);
+      else showAuth();
+    });
+    if (data.session) showWorkspace(data.session);
+    else showAuth();
+  } catch (error) {
+    showAuth(error.message || "Could not initialize the application.", true);
+  }
+}
+$("#auth-mode-switch").addEventListener("click", () => {
+  authMode = authMode === "signin" ? "signup" : "signin";
+  renderAuthMode();
+});
+$("#auth-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (!authClient) return;
+  const data = new FormData(event.currentTarget);
+  const email = String(data.get("email") || "").trim();
+  const password = String(data.get("password") || "");
+  const submit = $("#auth-submit");
+  submit.disabled = true;
+  $("#auth-message").textContent = authMode === "signup" ? "Creating your account..." : "Signing in...";
+  try {
+    if (authMode === "signup") {
+      const {data: result, error} = await authClient.auth.signUp({
+        email,
+        password,
+        options: {emailRedirectTo: location.origin}
+      });
+      if (error) throw error;
+      if (result.session) showWorkspace(result.session);
+      else {
+        authMode = "signin";
+        renderAuthMode();
+        $("#auth-message").textContent = "Account created. Check your email to confirm it, then sign in.";
+      }
+    } else {
+      const {data: result, error} = await authClient.auth.signInWithPassword({email, password});
+      if (error) throw error;
+      showWorkspace(result.session);
+    }
+  } catch (error) {
+    showAuth(error.message || "Authentication failed.", true);
+  } finally {
+    submit.disabled = false;
+  }
+});
+$("#logout-btn").addEventListener("click", async () => {
+  try {
+    const {error} = await authClient?.auth.signOut() || {};
+    if (error) throw error;
+  } catch (error) {
+    toast(error.message || "Sign out failed.", true);
+  }
+});
 function navigate(page) {
   // Hide all pages, reveal the requested page and update active navigation.
   $$(".page").forEach(p => p.classList.toggle("active", p.id === `page-${page}`));
@@ -277,5 +425,5 @@ document.addEventListener("keydown", e => {
 $("#global-search").addEventListener("click", () => {navigate("assistant"); $("#chat-input").focus();});
 $("#quick-note-btn").addEventListener("click", () => toast("Quick Notes module is planned for the next build stage."));
 $("#shortcuts-btn").addEventListener("click", () => toast("Shortcut: Ctrl/⌘ + K opens Omni Assistant."));
-// Initial connection check and dashboard hydration.
-loadOverview();
+// Load public configuration before choosing local or authenticated mode.
+initializeApp();

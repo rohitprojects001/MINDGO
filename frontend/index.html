@@ -6,10 +6,28 @@
   <title>MINDGO — Personal AI Operating System</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/style.css?v=20261209">
+  <link rel="stylesheet" href="/css/style.css?v=20261210">
 </head>
 <body>
-<div class="app-shell">
+<main class="auth-screen" id="auth-screen" hidden>
+  <section class="auth-card">
+    <div class="auth-brand"><span class="brand-mark">O</span><div><strong>MINDGO</strong><small>PERSONAL OS</small></div></div>
+    <p class="eyebrow">YOUR PRIVATE WORKSPACE</p>
+    <h1 id="auth-title">Welcome back<span class="violet">.</span></h1>
+    <p class="auth-description" id="auth-description">Sign in to organize your knowledge, projects, and ideas.</p>
+    <form id="auth-form">
+      <label for="auth-email">Email address</label>
+      <input id="auth-email" name="email" type="email" autocomplete="email" required>
+      <label for="auth-password">Password</label>
+      <input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="8" required>
+      <button class="primary-btn auth-submit" id="auth-submit" type="submit">Sign in</button>
+    </form>
+    <p id="auth-message" class="auth-message" role="status" aria-live="polite"></p>
+    <button class="auth-mode-switch" id="auth-mode-switch" type="button">Create an account</button>
+    <p class="auth-privacy">Your workspace is private to your account.</p>
+  </section>
+</main>
+<div class="app-shell" id="app-shell" hidden>
   <!-- Left rail: main app navigation -->
   <aside class="sidebar">
     <div class="brand">
@@ -20,7 +38,7 @@
 
     <div class="workspace-switch">
       <div class="workspace-avatar">R</div>
-      <div class="workspace-copy"><b>Personal Workspace</b><small>Free local workspace</small></div>
+      <div class="workspace-copy"><b>Personal Workspace</b><small id="workspace-mode">Free local workspace</small></div>
       <span class="muted">⌄</span>
     </div>
 
@@ -42,13 +60,13 @@
 
     <div class="sidebar-bottom">
       <div class="storage-card">
-        <div class="storage-head"><span>Local storage</span><b>Active</b></div>
+        <div class="storage-head"><span id="storage-title">Local storage</span><b id="storage-status">Active</b></div>
         <div class="storage-track"><i></i></div>
-        <small>Your data stays on this device.</small>
+        <small id="storage-note">Your data stays on this device.</small>
       </div>
       <div class="profile">
         <div class="profile-avatar">R</div>
-        <div><b>Workspace Owner</b><small>Local account</small></div>
+        <div><b id="profile-name">Workspace Owner</b><small id="profile-email">Local account</small></div>
         <span class="muted">•••</span>
       </div>
     </div>
@@ -61,7 +79,7 @@
       <div class="top-actions">
         <button class="search-trigger" id="global-search"><span>⌕</span> Search anything... <kbd>⌘ K</kbd></button>
         <button class="icon-btn notification-btn" title="Notifications">♧<i></i></button>
-        <div class="top-avatar">R</div>
+        <button class="top-avatar" id="logout-btn" type="button" title="Sign out" aria-label="Sign out" hidden>R</button>
       </div>
     </header>
 
@@ -93,11 +111,11 @@
             </div>
           </article>
           <article class="panel system-panel">
-            <div class="panel-title"><h3>System status</h3><span class="muted">LOCAL</span></div>
+            <div class="panel-title"><h3>System status</h3><span class="muted" id="system-location">LOCAL</span></div>
             <div class="system-row"><span class="status-led"></span><div><b>API connection</b><small id="api-status">Connecting...</small></div><strong class="status-good">ONLINE</strong></div>
             <div class="system-row"><span class="status-led"></span><div><b>Knowledge engine</b><small>TF-IDF retrieval ready</small></div><strong class="status-good">READY</strong></div>
             <div class="system-row"><span class="status-led amber-led"></span><div><b>Local LLM</b><small id="llm-status">Optional · Ollama</small></div><strong class="status-warn">OPTIONAL</strong></div>
-            <div class="system-foot">Your workspace runs locally on your computer.</div>
+            <div class="system-foot" id="system-note">Your workspace runs locally on your computer.</div>
           </article>
         </div>
 
@@ -190,7 +208,7 @@
       <!-- KNOWLEDGE -->
       <section class="page" id="page-knowledge">
         <div class="page-heading"><div><div class="eyebrow">YOUR PERSONAL KNOWLEDGE BASE</div><h1>Knowledge Vault<span class="violet">.</span></h1><p>Store, organize and retrieve information from your documents.</p></div><label class="primary-btn upload-cta">＋ Add document<input type="file" id="file-input" hidden accept=".txt,.md,.csv,.json,.py,.js,.html,.css,.pdf,.docx"></label></div>
-        <div class="upload-zone" id="drop-zone"><div class="upload-symbol">⇧</div><h3>Drop your knowledge here</h3><p>Drag and drop files, or <button id="browse-files" class="inline-link">browse files</button></p><small>TXT, MD, CSV, JSON, code files, PDF and DOCX · Local storage</small></div>
+        <div class="upload-zone" id="drop-zone"><div class="upload-symbol">⇧</div><h3>Drop your knowledge here</h3><p>Drag and drop files, or <button id="browse-files" class="inline-link">browse files</button></p><small id="upload-storage-note">TXT, MD, CSV, code files, PDF and DOCX · Local storage</small></div>
         <div class="section-toolbar"><div><h3>Your documents</h3><small id="document-count">0 documents indexed</small></div><div class="filter-chip">▤ All files</div></div>
         <div id="document-grid" class="document-grid"><div class="empty-state">No documents yet. Upload your first file to get started.</div></div>
       </section>
@@ -226,7 +244,7 @@
       <!-- SETTINGS -->
       <section class="page" id="page-settings">
         <div class="page-heading"><div><div class="eyebrow">PREFERENCES & CONFIGURATION</div><h1>Settings<span class="violet">.</span></h1><p>Configure your local MindGo environment.</p></div></div>
-        <div class="settings-grid"><article class="panel setting-card"><div class="setting-icon">✳</div><h3>AI engine</h3><p>MindGo tries to connect to a local Ollama model named <code>llama3.2</code>. If it is unavailable, retrieval mode still works.</p><div class="setting-value">Provider: Local Ollama (optional)</div></article><article class="panel setting-card"><div class="setting-icon">▤</div><h3>Knowledge retrieval</h3><p>TF-IDF retrieval is enabled by default. Install scikit-learn for stronger ranking over document text.</p><div class="setting-value">Engine: Local TF-IDF</div></article><article class="panel setting-card"><div class="setting-icon">◈</div><h3>Privacy</h3><p>Uploaded files and workspace records are stored locally in the project data folder.</p><div class="setting-value">Mode: Local development</div></article></div>
+        <div class="settings-grid"><article class="panel setting-card"><div class="setting-icon">✳</div><h3>AI engine</h3><p id="settings-ai-description">MindGo tries to connect to a local Ollama model named <code>llama3.2</code>. If it is unavailable, retrieval mode still works.</p><div class="setting-value" id="settings-ai-provider">Provider: Local Ollama (optional)</div></article><article class="panel setting-card"><div class="setting-icon">▤</div><h3>Knowledge retrieval</h3><p>TF-IDF retrieval is enabled by default. Install scikit-learn for stronger ranking over document text.</p><div class="setting-value" id="settings-retrieval-engine">Engine: Local TF-IDF</div></article><article class="panel setting-card"><div class="setting-icon">◈</div><h3>Privacy</h3><p id="settings-privacy-description">Uploaded files and workspace records are stored locally in the project data folder.</p><div class="setting-value" id="settings-privacy-mode">Mode: Local development</div></article></div>
       </section>
     </section>
     <footer class="app-footer"><span>MINDGO <b>v1.0.0</b></span><span>Built for connected thinking <i>✳</i></span></footer>
@@ -250,6 +268,6 @@
 </div>
 
 <div class="toast-region" id="toast-region"></div>
-<script src="/js/app.js?v=20261209"></script>
+<script src="/js/app.js?v=20261210"></script>
 </body>
 </html>

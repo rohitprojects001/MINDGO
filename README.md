@@ -1,10 +1,10 @@
 # MINDGO — AI-Powered Personal Operating System
 
-> A desktop-first AI workspace for turning personal documents, projects and tasks into searchable, actionable knowledge.
+> A cross-device AI workspace for turning personal documents, projects and tasks into searchable, actionable knowledge.
 
-**Stack:** HTML5 · CSS3 · Vanilla JavaScript · Python · FastAPI · SQLite · RAG · Ollama
+**Stack:** HTML5 · CSS3 · Vanilla JavaScript · Python · FastAPI · Supabase Auth · PostgreSQL · SQLite (local) · RAG · Ollama
 
-MINDGO combines a multi-panel workspace with a Python API, a local knowledge vault, document retrieval, an optional local language model, project/task management and workflow recipes. It is designed to run locally and can be demonstrated without paid APIs.
+MINDGO combines a responsive workspace with a Python API, private user accounts, a cloud-backed knowledge vault, document retrieval, project/task management and workflow recipes. It can run locally with SQLite or be deployed with Supabase and Render.
 
 ## Product modules
 
@@ -26,7 +26,7 @@ MINDGO combines a multi-panel workspace with a Python API, a local knowledge vau
 - **Keyword fallback:** A dependency-light fallback is used if the retrieval libraries are unavailable.
 - **Generation:** If Ollama is running locally with `llama3.2`, retrieved passages are sent as context to the local LLM. Without Ollama, the assistant returns matching source passages rather than pretending to generate an LLM answer.
 
-This is a local educational MVP. It is not a production-secure multi-user service. Workflow recipes are stored as configurations; they do not yet execute external automations.
+Workflow recipes are stored as configurations; they do not yet execute external automations. For public use, configure email confirmation and a production SMTP provider in Supabase before sharing the app URL.
 
 ## Quick start (macOS / Linux)
 
@@ -38,7 +38,7 @@ pip install -r requirements.txt
 python -m uvicorn backend.main:app --reload
 ```
 
-Open **http://127.0.0.1:8000**. Keep the terminal running while using the app.
+Open **http://127.0.0.1:8000**. Keep the terminal running while using the app. Without Supabase environment variables, local development uses the existing local SQLite workspace.
 
 ### Windows
 
@@ -71,7 +71,25 @@ ollama run llama3.2
 
 ## Supported document formats
 
-TXT, Markdown, CSV, JSON, Python, JavaScript, HTML and CSS are supported directly. PDF extraction uses PyMuPDF; DOCX extraction uses python-docx. Files are stored under `data/uploads/` and extracted text is stored in the local SQLite database.
+TXT, Markdown, CSV, JSON, Python, JavaScript, HTML and CSS are supported directly. PDF extraction uses PyMuPDF; DOCX extraction uses python-docx. Uploads are limited to 10 MB, parsed in memory, and only extracted text is saved to the configured database.
+
+## Deploy a public multi-user instance
+
+The included [Render Blueprint](./render.yaml) hosts FastAPI, while Supabase provides PostgreSQL and email/password authentication. Each account's records are tagged with its authenticated Supabase user ID; the API scopes reads and writes to that identity. The browser only receives the Supabase public/anon key—never the database password or a service-role key.
+
+1. Create a Supabase project. In **Authentication → URL Configuration**, set the Site URL to the Render URL after deployment and add `https://YOUR-APP.onrender.com/**` as an allowed redirect URL.
+2. From Supabase project settings, copy the **Project URL** and **publishable/anon key**. Do not use the service-role key.
+3. Copy a PostgreSQL connection string from **Database → Connect**. Use the session-pooler connection string for a hosted service and ensure SSL is enabled.
+4. In Render, choose **New → Blueprint**, select this GitHub repository, and deploy `render.yaml`. Set its `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_ANON_KEY` environment variables in Render's dashboard. Keep credentials out of Git.
+5. In Supabase Authentication settings, enable the email provider, set email confirmation behavior, and configure SMTP for public signup. Then open the Render URL and create an account.
+
+The app refuses to start in production unless the database and Supabase Auth settings exist. Startup creates the private data tables and enables row-level security. Local SQLite data is not copied to the hosted database automatically.
+
+### Free-tier behavior
+
+- Render's free web service sleeps after 15 minutes without traffic and can take about a minute to wake. Its filesystem is temporary, so the app stores user content in Supabase Postgres rather than local files.
+- Supabase Free currently includes 500 MB of database storage and 50,000 monthly active users; free projects may pause after a week of inactivity.
+- These limits are suitable for a small demo, not an always-on commercial service. Check the provider pricing pages before launch: [Render](https://render.com/docs/free) · [Supabase](https://supabase.com/pricing).
 
 ## API overview
 
@@ -93,7 +111,7 @@ The FastAPI backend exposes endpoints including:
 ```text
 MINDGO/
 ├── backend/
-│   └── main.py              # FastAPI routes, SQLite, document retrieval and Ollama bridge
+│   └── main.py              # FastAPI routes, account scoping, SQLite/Postgres and retrieval
 ├── frontend/
 │   ├── index.html           # Desktop workspace structure
 │   ├── css/style.css        # Theme, layout and responsive styling
@@ -101,6 +119,7 @@ MINDGO/
 ├── data/uploads/.keep      # Uploaded files live here locally
 ├── requirements.txt        # Lightweight install
 ├── requirements-advanced.txt # Optional embedding search dependencies
+├── render.yaml             # Render deployment Blueprint
 ├── .gitignore
 └── README.md
 ```
@@ -124,13 +143,13 @@ MINDGO/
 6. Create a project and a task, mark the task complete, and show the updated analytics.
 7. Open `/docs` to demonstrate the Python API.
 
-## Current limitations and next engineering milestones
+## Current limitations
 
-- No user authentication or multi-user access control yet.
-- Local SQLite storage; no cloud sync or hosted deployment configuration.
 - Workflow entries are recipes only; external actions are not executed.
 - Semantic retrieval is optional and depends on downloading a local embedding model.
-- Add production-grade upload limits, file-type validation, authentication, rate limiting, tests, and stricter CORS before exposing the service publicly.
+- Local mode is a single-user workspace; Supabase Auth and Postgres are required for hosted multi-user use.
+- Render's free service is not always-on. Choose a paid always-on host before relying on MINDGO for time-sensitive work.
+- Add operational monitoring, backup/restore drills, and provider-level rate-limit/email configuration before commercial use.
 
 ## Learning map
 
