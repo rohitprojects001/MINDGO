@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Local database and uploaded user documents
+data/*.db
+data/*.sqlite3
+data/uploads/*
+!data/uploads/.keep
+
+# Editors and operating systems
+.DS_Store
+.vscode/
+.idea/

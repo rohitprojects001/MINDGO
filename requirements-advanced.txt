@@ -1,0 +1,3 @@
+# Optional true semantic search (larger install; downloads model on first query)
+-r requirements.txt
+sentence-transformers>=3.0

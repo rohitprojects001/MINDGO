@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MINDGO — Personal AI Operating System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css?v=20261208">
+</head>
+<body>
+<div class="app-shell">
+  <!-- Left rail: main app navigation -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark"><span>O</span></div>
+      <div><strong>MINDGO</strong><small>PERSONAL OS</small></div>
+      <button class="icon-btn collapse-btn" title="Toggle sidebar">⌘</button>
+    </div>
+
+    <div class="workspace-switch">
+      <div class="workspace-avatar">R</div>
+      <div class="workspace-copy"><b>Personal Workspace</b><small>Free local workspace</small></div>
+      <span class="muted">⌄</span>
+    </div>
+
+    <div class="nav-label">WORKSPACE</div>
+    <nav class="nav-list">
+      <button class="nav-item active" data-page="dashboard"><span class="nav-icon">◫</span> Overview <kbd>G D</kbd></button>
+      <button class="nav-item" data-page="assistant"><span class="nav-icon">✳</span> Omni Assistant <span class="nav-dot"></span></button>
+      <button class="nav-item" data-page="knowledge"><span class="nav-icon">▤</span> Knowledge Vault</button>
+      <button class="nav-item" data-page="projects"><span class="nav-icon">▣</span> Projects</button>
+      <button class="nav-item" data-page="tasks"><span class="nav-icon">☷</span> Tasks</button>
+      <button class="nav-item" data-page="workflows"><span class="nav-icon">⌘</span> Workflows</button>
+      <button class="nav-item" data-page="analytics"><span class="nav-icon">▥</span> Analytics</button>
+    </nav>
+
+    <div class="nav-label second-label">SYSTEM</div>
+    <nav class="nav-list">
+      <button class="nav-item" data-page="settings"><span class="nav-icon">⚙</span> Settings</button>
+    </nav>
+
+    <div class="sidebar-bottom">
+      <div class="storage-card">
+        <div class="storage-head"><span>Local storage</span><b>Active</b></div>
+        <div class="storage-track"><i></i></div>
+        <small>Your data stays on this device.</small>
+      </div>
+      <div class="profile">
+        <div class="profile-avatar">R</div>
+        <div><b>Workspace Owner</b><small>Local account</small></div>
+        <span class="muted">•••</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main center panel: page content changes through JavaScript navigation -->
+  <main class="main-area">
+    <header class="topbar">
+      <div class="breadcrumbs"><span>Workspace</span><i>/</i><b id="crumb-current">Overview</b></div>
+      <div class="top-actions">
+        <button class="search-trigger" id="global-search"><span>⌕</span> Search anything... <kbd>⌘ K</kbd></button>
+        <button class="icon-btn notification-btn" title="Notifications">♧<i></i></button>
+        <div class="top-avatar">R</div>
+      </div>
+    </header>
+
+    <section class="page-wrap">
+      <!-- DASHBOARD -->
+      <section class="page active" id="page-dashboard">
+        <div class="page-heading">
+          <div><div class="eyebrow"><span class="pulse"></span> YOUR WORKSPACE AT A GLANCE</div>
+            <h1>Good afternoon<span class="violet">.</span></h1>
+            <p>Your knowledge, projects and ideas — connected in one intelligent workspace.</p></div>
+          <button class="primary-btn" data-go="assistant">✳ <span>Ask MindGo</span></button>
+        </div>
+
+        <div class="stat-grid">
+          <article class="stat-card"><div class="stat-top"><span>Knowledge assets</span><span class="stat-icon purple">▤</span></div><strong id="stat-docs">0</strong><small><em>↑</em> Documents indexed</small></article>
+          <article class="stat-card"><div class="stat-top"><span>Active projects</span><span class="stat-icon blue">▣</span></div><strong id="stat-projects">0</strong><small>Across your workspace</small></article>
+          <article class="stat-card"><div class="stat-top"><span>Open tasks</span><span class="stat-icon amber">☷</span></div><strong id="stat-tasks">0</strong><small>Keep your momentum</small></article>
+          <article class="stat-card"><div class="stat-top"><span>Completion rate</span><span class="stat-icon green">↗</span></div><strong id="stat-rate">0%</strong><small>Based on tracked tasks</small></article>
+        </div>
+
+        <div class="dashboard-grid">
+          <article class="panel welcome-panel">
+            <div class="panel-head"><div><div class="eyebrow">MINDGO INTELLIGENCE</div><h2>Your second brain, ready.</h2></div><span class="live-pill">● SYSTEM ONLINE</span></div>
+            <p>Bring your documents, projects and thoughts together. Ask questions, discover connections and turn information into action.</p>
+            <div class="quick-actions">
+              <button data-go="knowledge"><span>＋</span><b>Add knowledge</b><small>Upload a document</small></button>
+              <button data-go="tasks"><span>☷</span><b>Create a task</b><small>Organize your work</small></button>
+              <button data-go="projects"><span>▣</span><b>New project</b><small>Start something great</small></button>
+            </div>
+          </article>
+          <article class="panel system-panel">
+            <div class="panel-title"><h3>System status</h3><span class="muted">LOCAL</span></div>
+            <div class="system-row"><span class="status-led"></span><div><b>API connection</b><small id="api-status">Connecting...</small></div><strong class="status-good">ONLINE</strong></div>
+            <div class="system-row"><span class="status-led"></span><div><b>Knowledge engine</b><small>TF-IDF retrieval ready</small></div><strong class="status-good">READY</strong></div>
+            <div class="system-row"><span class="status-led amber-led"></span><div><b>Local LLM</b><small id="llm-status">Optional · Ollama</small></div><strong class="status-warn">OPTIONAL</strong></div>
+            <div class="system-foot">Your workspace runs locally on your computer.</div>
+          </article>
+        </div>
+
+        <div class="lower-grid">
+          <article class="panel">
+            <div class="panel-title"><div><h3>Recent tasks</h3><small>Your latest workspace activity</small></div><button class="text-btn" data-go="tasks">View all ↗</button></div>
+            <div id="dashboard-tasks" class="task-list"><div class="empty-state">Loading tasks...</div></div>
+          </article>
+          <article class="panel insight-panel">
+            <div class="panel-title"><div><h3>Quick insight</h3><small>A small step creates momentum</small></div><span class="sparkle">✳</span></div>
+            <blockquote>“Your knowledge becomes more useful when it is connected, searchable and actionable.”</blockquote>
+            <button class="outline-btn" data-go="assistant">Explore your knowledge <span>→</span></button>
+          </article>
+        </div>
+      </section>
+
+      <!-- ASSISTANT -->
+      <section class="page" id="page-assistant">
+        <div class="page-heading compact"><div><div class="eyebrow">RETRIEVAL-AUGMENTED GENERATION</div><h1>Omni Assistant<span class="violet">.</span></h1><p>Ask questions grounded in your own knowledge vault.</p></div><span class="live-pill">● RAG ENGINE</span></div>
+        <div class="assistant-layout">
+          <div class="panel chat-panel">
+            <div class="chat-top"><div class="assistant-avatar">✳</div><div><b>MindGo Assistant</b><small>Document-aware AI · Local workspace</small></div><span class="chat-online">● Ready</span></div>
+            <div class="chat-messages" id="chat-messages">
+              <div class="message assistant-message"><div class="message-avatar">✳</div><div class="message-body"><b>MindGo</b><p>Hi! I'm your knowledge assistant. Upload documents to your Knowledge Vault, then ask me questions about their content.</p><small>Just now</small></div></div>
+            </div>
+            <form class="chat-composer" id="chat-form"><textarea id="chat-input" rows="1" placeholder="Ask anything about your knowledge..." required></textarea><button class="send-btn" type="submit">↑</button><div class="composer-hint">Enter to send · Shift + Enter for a new line</div></form>
+          </div>
+          <aside class="panel context-panel"><div class="panel-title"><h3>Context sources</h3><span class="muted">RAG</span></div><p class="context-description">Relevant documents are retrieved automatically when you ask a question.</p><div id="source-list" class="source-list"><div class="source-empty">No sources retrieved yet.</div></div><div class="context-note"><span>✧</span><p><b>Grounded answers</b><br>Answers use matching document passages when available. Add files to improve results.</p></div></aside>
+        </div>
+      </section>
+
+      <!-- KNOWLEDGE -->
+      <section class="page" id="page-knowledge">
+        <div class="page-heading"><div><div class="eyebrow">YOUR PERSONAL KNOWLEDGE BASE</div><h1>Knowledge Vault<span class="violet">.</span></h1><p>Store, organize and retrieve information from your documents.</p></div><label class="primary-btn upload-cta">＋ Add document<input type="file" id="file-input" hidden accept=".txt,.md,.csv,.json,.py,.js,.html,.css,.pdf,.docx"></label></div>
+        <div class="upload-zone" id="drop-zone"><div class="upload-symbol">⇧</div><h3>Drop your knowledge here</h3><p>Drag and drop files, or <button id="browse-files" class="inline-link">browse files</button></p><small>TXT, MD, CSV, JSON, code files, PDF and DOCX · Local storage</small></div>
+        <div class="section-toolbar"><div><h3>Your documents</h3><small id="document-count">0 documents indexed</small></div><div class="filter-chip">▤ All files</div></div>
+        <div id="document-grid" class="document-grid"><div class="empty-state">No documents yet. Upload your first file to get started.</div></div>
+      </section>
+
+      <!-- PROJECTS -->
+      <section class="page" id="page-projects">
+        <div class="page-heading"><div><div class="eyebrow">PLAN · BUILD · SHIP</div><h1>Projects<span class="violet">.</span></h1><p>Keep your initiatives organized and moving forward.</p></div><button class="primary-btn" id="new-project-btn">＋ New project</button></div>
+        <div class="project-summary"><div><b id="project-total">0</b><small>Total projects</small></div><div><b>Personal</b><small>Workspace</small></div><div><b>Active</b><small>Current status</small></div></div>
+        <div id="project-grid" class="project-grid"></div>
+      </section>
+
+      <!-- TASKS -->
+      <section class="page" id="page-tasks">
+        <div class="page-heading"><div><div class="eyebrow">MAKE PROGRESS VISIBLE</div><h1>Tasks<span class="violet">.</span></h1><p>Capture priorities and turn plans into completed work.</p></div><button class="primary-btn" id="new-task-btn">＋ Add task</button></div>
+        <div class="task-filters"><button class="filter-tab active" data-filter="All">All tasks</button><button class="filter-tab" data-filter="Open">Open</button><button class="filter-tab" data-filter="In progress">In progress</button><button class="filter-tab" data-filter="Completed">Completed</button></div>
+        <div class="panel task-table-panel"><div class="task-table-head"><span>TASK</span><span>PROJECT</span><span>PRIORITY</span><span>STATUS</span><span>ACTION</span></div><div id="task-table-body"></div></div>
+      </section>
+
+      <!-- WORKFLOWS -->
+      <section class="page" id="page-workflows">
+        <div class="page-heading"><div><div class="eyebrow">AUTOMATE REPEATABLE WORK</div><h1>Workflows<span class="violet">.</span></h1><p>Define simple trigger-and-action recipes for your workspace.</p></div><button class="primary-btn" id="new-workflow-btn">＋ Create workflow</button></div>
+        <div class="workflow-banner"><div class="workflow-orb">⌘</div><div><h2>Make your workspace work for you.</h2><p>Create workflow recipes. This MVP stores your automation definitions; connect real external services in a later integration stage.</p></div></div>
+        <div id="workflow-list" class="workflow-list"></div>
+      </section>
+
+      <!-- ANALYTICS -->
+      <section class="page" id="page-analytics">
+        <div class="page-heading"><div><div class="eyebrow">WORKSPACE PERFORMANCE</div><h1>Analytics<span class="violet">.</span></h1><p>A clear view of your knowledge and execution activity.</p></div><button class="outline-btn" id="refresh-analytics">↻ Refresh data</button></div>
+        <div class="stat-grid analytics-stats"><article class="stat-card"><div class="stat-top"><span>Documents</span><span class="stat-icon purple">▤</span></div><strong id="an-docs">0</strong><small>Knowledge assets</small></article><article class="stat-card"><div class="stat-top"><span>Projects</span><span class="stat-icon blue">▣</span></div><strong id="an-projects">0</strong><small>Workspace initiatives</small></article><article class="stat-card"><div class="stat-top"><span>Tasks completed</span><span class="stat-icon green">✓</span></div><strong id="an-done">0</strong><small>Finished tasks</small></article><article class="stat-card"><div class="stat-top"><span>Completion</span><span class="stat-icon amber">↗</span></div><strong id="an-rate">0%</strong><small>Task completion rate</small></article></div>
+        <div class="panel analytics-panel"><div class="panel-title"><div><h3>Execution overview</h3><small>Task completion progress</small></div><span class="muted">LIVE DATA</span></div><div class="progress-label"><span>Completed tasks</span><b id="progress-label">0%</b></div><div class="big-progress"><i id="progress-bar"></i></div><p class="muted">Metrics are calculated from records stored in your local SQLite database.</p></div>
+      </section>
+
+      <!-- SETTINGS -->
+      <section class="page" id="page-settings">
+        <div class="page-heading"><div><div class="eyebrow">PREFERENCES & CONFIGURATION</div><h1>Settings<span class="violet">.</span></h1><p>Configure your local MindGo environment.</p></div></div>
+        <div class="settings-grid"><article class="panel setting-card"><div class="setting-icon">✳</div><h3>AI engine</h3><p>MindGo tries to connect to a local Ollama model named <code>llama3.2</code>. If it is unavailable, retrieval mode still works.</p><div class="setting-value">Provider: Local Ollama (optional)</div></article><article class="panel setting-card"><div class="setting-icon">▤</div><h3>Knowledge retrieval</h3><p>TF-IDF retrieval is enabled by default. Install scikit-learn for stronger ranking over document text.</p><div class="setting-value">Engine: Local TF-IDF</div></article><article class="panel setting-card"><div class="setting-icon">◈</div><h3>Privacy</h3><p>Uploaded files and workspace records are stored locally in the project data folder.</p><div class="setting-value">Mode: Local development</div></article></div>
+      </section>
+    </section>
+    <footer class="app-footer"><span>MINDGO <b>v1.0.0</b></span><span>Built for connected thinking <i>✳</i></span></footer>
+  </main>
+
+  <!-- Right utility rail: quick context and workspace shortcuts -->
+  <aside class="right-rail">
+    <div class="rail-top"><button class="rail-icon active" title="Workspace activity">◷</button><button class="rail-icon" title="Quick notes" id="quick-note-btn">✎</button><button class="rail-icon" title="Shortcuts" id="shortcuts-btn">⌘</button></div>
+    <div class="rail-divider"></div>
+    <div class="rail-section"><span class="rail-caption">QUICK ACCESS</span><button class="rail-link" data-go="knowledge">▤ <span>Knowledge</span></button><button class="rail-link" data-go="projects">▣ <span>Projects</span></button><button class="rail-link" data-go="tasks">☷ <span>Tasks</span></button></div>
+    <div class="rail-bottom"><div class="rail-orb">✳</div><small>AI CORE</small><span class="rail-online"></span></div>
+  </aside>
+</div>
+
+<!-- Reusable modal used for creating tasks, projects and workflow definitions -->
+<div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal">
+    <div class="modal-head"><div><span class="eyebrow" id="modal-eyebrow">WORKSPACE</span><h2 id="modal-title">Create new item</h2></div><button class="icon-btn" id="modal-close">×</button></div>
+    <form id="modal-form"><div id="modal-fields"></div><div class="modal-actions"><button type="button" class="outline-btn" id="modal-cancel">Cancel</button><button class="primary-btn" type="submit" id="modal-submit">Create</button></div></form>
+  </div>
+</div>
+
+<div class="toast-region" id="toast-region"></div>
+<script src="/js/app.js?v=20261208"></script>
+</body>
+</html>
