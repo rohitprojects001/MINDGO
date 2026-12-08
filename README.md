@@ -44,7 +44,7 @@ Open **http://127.0.0.1:8000**. Keep the terminal running while using the app. W
 
 To test account sign-up locally, create an ignored `.env.local` or `.env` file in the project root with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` (or legacy `SUPABASE_ANON_KEY`) set to your Supabase project URL and public key. The backend loads either file at startup; restart the server after changing it. Add your local app URL (for example, `http://127.0.0.1:8000/**`) to Supabase Auth's allowed redirect URLs. Local user data remains in SQLite; a hosted Postgres database is only required for deployment.
 
-For hosted Postgres, copy the session-pooler example from `.env.example` into the ignored local env file and replace the password locally. This backend uses `psycopg`, not Prisma: use the session pooler (port 5432), omit Prisma's `pgbouncer=true` parameter, and do not set `DIRECT_URL`. In Render, set the same `DATABASE_URL` in the service's environment dashboard.
+For hosted Postgres, copy the session-pooler example from `.env.example` into the ignored local env file and replace the password locally. You can use `DATABASE_URL` or configure `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and `DB_PASSWORD` separately; the separate fields take precedence when all required values are set. `DB_SSLMODE` defaults to `require`. This backend uses `psycopg`, not Prisma: use the session pooler (port 5432), omit Prisma's `pgbouncer=true` parameter, and do not set `DIRECT_URL`. In Render, set the same `DATABASE_URL` in the service's environment dashboard.
 
 ### Windows
 

@@ -1,6 +1,8 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
@@ -40,6 +42,38 @@ class SupabaseAuthTests(unittest.TestCase):
 
 
 class PostgresCompatibilityTests(unittest.TestCase):
+    def test_db_uses_explicit_postgres_connection_settings(self):
+        psycopg_module = ModuleType("psycopg")
+        psycopg_module.connect = Mock(return_value=object())
+        rows_module = ModuleType("psycopg.rows")
+        rows_module.dict_row = object()
+
+        with patch.dict(sys.modules, {
+            "psycopg": psycopg_module,
+            "psycopg.rows": rows_module,
+        }), patch.multiple(
+            main,
+            DB_FIELDS_COMPLETE=True,
+            DB_HOST="db.example.com",
+            DB_PORT="5432",
+            DB_NAME="mindgo",
+            DB_USER="mindgo_user",
+            DB_PASSWORD="private-password",
+            DB_SSLMODE="require",
+        ):
+            connection = main.db()
+
+        psycopg_module.connect.assert_called_once_with(
+            host="db.example.com",
+            port="5432",
+            dbname="mindgo",
+            user="mindgo_user",
+            password="private-password",
+            sslmode="require",
+            row_factory=rows_module.dict_row,
+        )
+        self.assertIs(connection.connection, psycopg_module.connect.return_value)
+
     def test_insert_ids_and_dictionary_rows_match_sqlite_api(self):
         class FakeCursor:
             rowcount = 1

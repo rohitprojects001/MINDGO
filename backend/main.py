@@ -23,6 +23,12 @@ load_dotenv(BASE / ".env")
 DB_PATH = BASE / "data" / "workspace.db"
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+DB_HOST = os.getenv("DB_HOST", "").strip()
+DB_PORT = os.getenv("DB_PORT", "5432").strip() or "5432"
+DB_NAME = os.getenv("DB_NAME", "").strip()
+DB_USER = os.getenv("DB_USER", "").strip()
+DB_PASSWORD = os.getenv("DB_PASSWORD", "").strip()
+DB_SSLMODE = os.getenv("DB_SSLMODE", "require").strip() or "require"
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = (
     os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
@@ -35,6 +41,8 @@ FRONTEND_ORIGINS = [
 ]
 AUTH_ENABLED = bool(SUPABASE_URL and SUPABASE_ANON_KEY)
 IS_PRODUCTION = os.getenv("ENVIRONMENT", "").lower() == "production"
+DB_FIELDS_SET = any((DB_HOST, DB_NAME, DB_USER, DB_PASSWORD))
+DB_FIELDS_COMPLETE = all((DB_HOST, DB_NAME, DB_USER, DB_PASSWORD))
 OLLAMA_URL = os.getenv(
     "OLLAMA_URL",
     "" if IS_PRODUCTION else "http://localhost:11434/api/generate",
@@ -44,10 +52,12 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 if bool(SUPABASE_URL) != bool(SUPABASE_ANON_KEY):
     raise RuntimeError("Set both SUPABASE_URL and SUPABASE_ANON_KEY, or leave both unset for local development.")
-if DATABASE_URL and not AUTH_ENABLED:
-    raise RuntimeError("DATABASE_URL requires Supabase Auth configuration for private user data.")
-if IS_PRODUCTION and (not DATABASE_URL or not AUTH_ENABLED):
-    raise RuntimeError("Production requires DATABASE_URL, SUPABASE_URL, and SUPABASE_ANON_KEY.")
+if DB_FIELDS_SET and not DB_FIELDS_COMPLETE:
+    raise RuntimeError("Set DB_HOST, DB_NAME, DB_USER, and DB_PASSWORD together.")
+if (DATABASE_URL or DB_FIELDS_COMPLETE) and not AUTH_ENABLED:
+    raise RuntimeError("Postgres requires Supabase Auth configuration for private user data.")
+if IS_PRODUCTION and (not (DATABASE_URL or DB_FIELDS_COMPLETE) or not AUTH_ENABLED):
+    raise RuntimeError("Production requires PostgreSQL settings, SUPABASE_URL, and SUPABASE_ANON_KEY.")
 
 app = FastAPI(title="MINDGO API", version="1.0.0")
 app.add_middleware(
@@ -142,6 +152,20 @@ class PostgresConnection:
 
 def db():
     """Use managed Postgres when configured; preserve SQLite for local development."""
+    if DB_FIELDS_COMPLETE:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        connection = psycopg.connect(
+            host=DB_HOST,
+            port=DB_PORT,
+            dbname=DB_NAME,
+            user=DB_USER,
+            password=DB_PASSWORD,
+            sslmode=DB_SSLMODE,
+            row_factory=dict_row,
+        )
+        return PostgresConnection(connection)
     if DATABASE_URL:
         import psycopg
         from psycopg.rows import dict_row
@@ -158,7 +182,7 @@ def db():
 
 def init_db():
     """Create tables the first time the app starts."""
-    if DATABASE_URL:
+    if DATABASE_URL or DB_FIELDS_COMPLETE:
         with db() as conn:
             conn.executescript("""
             CREATE TABLE IF NOT EXISTS documents (
@@ -488,8 +512,8 @@ def public_config():
         "auth_enabled": AUTH_ENABLED,
         "supabase_url": SUPABASE_URL if AUTH_ENABLED else "",
         "supabase_anon_key": SUPABASE_ANON_KEY if AUTH_ENABLED else "",
-        "database_configured": bool(DATABASE_URL),
-        "storage_mode": "postgres" if DATABASE_URL else "sqlite",
+        "database_configured": bool(DATABASE_URL or DB_FIELDS_COMPLETE),
+        "storage_mode": "postgres" if DATABASE_URL or DB_FIELDS_COMPLETE else "sqlite",
         "ollama_enabled": bool(OLLAMA_URL),
         "ollama_model": OLLAMA_MODEL if OLLAMA_URL else "",
     }
